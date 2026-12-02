@@ -669,6 +669,21 @@
         <button id="lb-tab-online" class="lb-tab" data-lb-tab="online">ONLINE (GOOGLE)</button>
       </div>
 
+      <!-- Board Switcher: Regulation vs Endless Overwatch -->
+      <div class="flex flex-wrap items-center justify-between gap-2 mt-3 text-xs">
+        <div class="flex items-center gap-1.5">
+          <button id="lb-board-regulation" class="tactical-btn primary py-1 px-3 text-[11px]" data-lb-board="REGULATION">REGULATION MISSION</button>
+          <button id="lb-board-endless" class="tactical-btn py-1 px-3 text-[11px]" data-lb-board="ENDLESS">ENDLESS OVERWATCH</button>
+        </div>
+        <label id="lb-sort-wrap" class="hidden-ui flex items-center gap-1.5 opacity-85">
+          <span>SORT:</span>
+          <select id="lb-filter-sort" class="px-2 py-1 rounded bg-black/60 border border-white/25 text-amber-200 text-xs focus:outline-none focus:border-amber-300">
+            <option value="score">TOTAL SCORE</option>
+            <option value="spm">SCORE / MIN</option>
+          </select>
+        </label>
+      </div>
+
       <!-- Filters: Release Version & Game Mode -->
       <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div class="flex flex-wrap items-center gap-2">
@@ -752,7 +767,7 @@
       <!-- Scores Table -->
       <div class="mt-3 max-h-[42vh] overflow-y-auto rounded-lg border border-white/15 bg-black/45">
         <table class="w-full text-left text-xs border-collapse">
-          <thead class="sticky top-0 bg-[#101814] text-emerald-300/90 border-b border-white/15 text-[11px]">
+          <thead id="lb-table-head" class="sticky top-0 bg-[#101814] text-emerald-300/90 border-b border-white/15 text-[11px]">
             <tr>
               <th class="py-2 px-2.5">#</th>
               <th class="py-2 px-2">PILOT</th>

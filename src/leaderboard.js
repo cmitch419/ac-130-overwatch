@@ -256,15 +256,24 @@ export class LeaderboardManager {
      NORMALIZATION, VERSIONING & PERSONAL LEADERBOARD OPERATIONS
      ------------------------------------------------------------------- */
   normalizeEntry(raw) {
+    const score = Math.max(0, Math.round(Number(raw.score) || 0));
+    const timeSec = Math.max(0, Math.round(Number(raw.timeSec) || 0));
+    const computedSpm = timeSec >= 5 ? Math.round(score / (timeSec / 60)) : score;
+    const scorePerMin = raw.scorePerMin !== undefined && raw.scorePerMin !== null && raw.scorePerMin !== ''
+      ? Math.max(0, Math.round(Number(raw.scorePerMin) || 0))
+      : computedSpm;
     return {
       id: raw.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       player: String(raw.player || this.getActivePlayerName() || 'SPECTRE 1-1').trim().slice(0, 32),
       avatar: String(raw.avatar || (this.isSignedIn() ? this.user.picture : '') || ''),
-      score: Math.max(0, Math.round(Number(raw.score) || 0)),
+      score,
+      scorePerMin,
+      timeSec,
       kills: Math.max(0, Math.round(Number(raw.kills) || 0)),
       vehKills: Math.max(0, Math.round(Number(raw.vehKills) || 0)),
       bestStreak: Math.max(0, Math.round(Number(raw.bestStreak) || 0)),
       bestLaunchM: Math.max(0, Number((Number(raw.bestLaunchM) || 0).toFixed(1))),
+      runType: raw.runType === 'ENDLESS' ? 'ENDLESS' : 'REGULATION',
       mode: raw.mode === 'REALISTIC' ? 'REALISTIC' : 'ARCADE',
       ao: String(raw.ao || 'SYNTHETIC VALLEY').toUpperCase().slice(0, 36),
       version: String(raw.version || APP_VERSION).trim().slice(0, 16),
@@ -277,27 +286,39 @@ export class LeaderboardManager {
     const entry = this.normalizeEntry(raw);
     this.personalEntries.push(entry);
     this.personalEntries.sort((a, b) => (b.score - a.score) || (b.kills - a.kills));
-    if (this.personalEntries.length > 150) {
-      this.personalEntries.length = 150;
+    if (this.personalEntries.length > 200) {
+      this.personalEntries.length = 200;
     }
     this._savePersonal();
-    const rank = this.personalEntries.findIndex((e) => e.id === entry.id) + 1;
-    return { saved: true, rank, entry };
+    const bucket = this.getPersonalScores({ version: entry.version, mode: entry.mode, runType: entry.runType });
+    const rank = bucket.findIndex((e) => e.id === entry.id) + 1;
+    return { saved: true, rank: rank || 1, entry };
   }
 
-  clearPersonalScores() {
-    this.personalEntries = [];
+  clearPersonalScores(runType = null) {
+    if (runType) {
+      this.personalEntries = this.personalEntries.filter((e) => (e.runType || 'REGULATION') !== runType);
+    } else {
+      this.personalEntries = [];
+    }
     this._savePersonal();
   }
 
-  filterEntries(entries, { version = 'ALL', mode = 'ALL' } = {}) {
+  filterEntries(entries, { version = 'ALL', mode = 'ALL', runType = 'REGULATION', sortBy = 'score' } = {}) {
     return entries
       .filter((e) => {
+        const eRunType = e.runType === 'ENDLESS' ? 'ENDLESS' : 'REGULATION';
+        if (runType && runType !== 'ALL' && eRunType !== runType) return false;
         if (version !== 'ALL' && e.version !== version) return false;
         if (mode !== 'ALL' && e.mode !== mode) return false;
         return true;
       })
-      .sort((a, b) => (b.score - a.score) || (b.kills - a.kills));
+      .sort((a, b) => {
+        if (sortBy === 'spm') {
+          return (b.scorePerMin - a.scorePerMin) || (b.score - a.score);
+        }
+        return (b.score - a.score) || (b.kills - a.kills);
+      });
   }
 
   getPersonalScores(filters = {}) {
@@ -385,7 +406,10 @@ export class LeaderboardManager {
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({
           idToken: this.user.idToken,
+          runType: entry.runType,
           score: entry.score,
+          scorePerMin: entry.scorePerMin,
+          timeSec: entry.timeSec,
           kills: entry.kills,
           vehKills: entry.vehKills,
           bestStreak: entry.bestStreak,

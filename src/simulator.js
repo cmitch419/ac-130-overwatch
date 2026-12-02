@@ -31,12 +31,16 @@ export class AC130Simulator {
     this.arcade = new ArcadeManager(this.audio);
     this.leaderboard = new LeaderboardManager();
     this.lbTab = 'personal';
+    this.lbBoard = 'REGULATION'; // REGULATION | ENDLESS
+    this.lbSort = 'score';       // score | spm
     this.lbVersionFilter = APP_VERSION;
     this.lbModeFilter = 'ARCADE';
     this.lbShowSetup = false;
     this.prevStateBeforeLeaderboard = 'BRIEFING';
     this.lastEndedVictory = false;
     this.onlineSubmittedThisRun = false;
+    this.playTimeSec = 0;
+    this.regulationSnapshot = null;
 
     this.state = 'BRIEFING';
     this.prevStateBeforeInspector = 'BRIEFING';
@@ -1053,6 +1057,8 @@ export class AC130Simulator {
     this.arcade.reset();
     this.lastEndedVictory = false;
     this.onlineSubmittedThisRun = false;
+    this.playTimeSec = 0;
+    this.regulationSnapshot = null;
     this.weaponIdx = 0;
     this.weaponCooldowns = [0, 0, 0, 0, 0];
     for (let i = 0; i < 5; i++) {
@@ -2905,6 +2911,7 @@ export class AC130Simulator {
      COMBAT, AI, VEHICLES, EXTRACTION & BALLISTICS LOOP
      ------------------------------------------------------------------- */
   _updateCombat(dt) {
+    this.playTimeSec += dt;
     const overdrive = this.arcade.hasNoCooldown();
     for (let i = 0; i < 5; i++) {
       if (this.weaponCooldowns[i] > 0) this.weaponCooldowns[i] = Math.max(0, this.weaponCooldowns[i] - dt);
@@ -7050,14 +7057,27 @@ export class AC130Simulator {
     this._requestPointerLock();
   }
 
-  _buildRunSnapshot(victory = this.lastEndedVictory) {
+  _formatClock(sec) {
+    const s = Math.max(0, Math.round(sec || 0));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+
+  _buildRunSnapshot(victory = this.lastEndedVictory, runType = null) {
     const mode = this.arcade.enabled ? 'ARCADE' : 'REALISTIC';
+    const effectiveRunType = runType || (this.endlessMode ? 'ENDLESS' : 'REGULATION');
+    const timeSec = Math.max(1, Math.round(this.playTimeSec || 0));
     const baseScore = this.arcade.enabled
       ? this.arcade.score
       : (this.stats.kills * 100 + this.stats.vehKills * 250 + (victory ? 500 : 0));
+    const scorePerMin = timeSec >= 5 ? Math.round(baseScore / (timeSec / 60)) : baseScore;
     return {
       player: this.leaderboard.getActivePlayerName(),
+      runType: effectiveRunType,
       score: baseScore,
+      scorePerMin,
+      timeSec,
       kills: this.stats.kills,
       vehKills: this.stats.vehKills,
       bestStreak: this.arcade.bestStreak,
@@ -7067,6 +7087,17 @@ export class AC130Simulator {
       version: APP_VERSION,
       victory
     };
+  }
+
+  _getSubmittableSnapshotForBoard(board = this.lbBoard) {
+    if (board === 'REGULATION') {
+      // Strictly end-of-regulation scores only (locked at _endMission)
+      return this.regulationSnapshot ? { ...this.regulationSnapshot, player: this.leaderboard.getActivePlayerName() } : null;
+    }
+    if (board === 'ENDLESS' && this.endlessMode) {
+      return this._buildRunSnapshot(true, 'ENDLESS');
+    }
+    return null;
   }
 
   _endMission(victory, reason) {
@@ -7086,7 +7117,9 @@ export class AC130Simulator {
     document.getElementById('debrief-reason').textContent = reason;
 
     const aliveSquad = this.friendlies.filter((f) => f.alive).length;
-    const snap = this._buildRunSnapshot(victory);
+    const snap = this._buildRunSnapshot(victory, 'REGULATION');
+    this.regulationSnapshot = snap;
+
     document.getElementById('stat-kills').textContent = String(this.stats.kills);
     document.getElementById('stat-veh').textContent = String(this.stats.vehKills);
     document.getElementById('stat-squad').textContent = `${aliveSquad}/4`;
@@ -7095,18 +7128,18 @@ export class AC130Simulator {
     document.getElementById('stat-best-streak').textContent = String(snap.bestStreak);
     document.getElementById('stat-best-launch').textContent = `${snap.bestLaunchM.toFixed(1)}m`;
 
-    // Auto-record completed run on the Personal Leaderboard with release version tag
+    // Auto-record end-of-regulation score on the Personal Regulation Leaderboard
     const saved = this.leaderboard.savePersonalScore(snap);
     const saveNote = document.getElementById('debrief-save-note');
     if (saveNote) {
-      saveNote.textContent = `SAVED TO PERSONAL RANKS (#${saved.rank}) • ${snap.mode} • v${APP_VERSION}`;
+      saveNote.textContent = `REGULATION SCORE SAVED (#${saved.rank}) • ${snap.mode} • ${this._formatClock(snap.timeSec)} • v${APP_VERSION}`;
     }
 
     const btnSubmitOnline = document.getElementById('btn-debrief-submit-online');
     if (btnSubmitOnline) {
       btnSubmitOnline.classList.toggle('hidden-ui', !this.leaderboard.isOnlineConfigured());
       btnSubmitOnline.disabled = false;
-      btnSubmitOnline.textContent = this.leaderboard.isSignedIn() ? 'SUBMIT ONLINE' : 'SIGN IN TO SUBMIT ONLINE';
+      btnSubmitOnline.textContent = this.leaderboard.isSignedIn() ? 'SUBMIT REGULATION ONLINE' : 'SIGN IN TO SUBMIT ONLINE';
     }
 
     document.getElementById('btn-endless').classList.toggle('hidden-ui', !victory);
@@ -7116,10 +7149,11 @@ export class AC130Simulator {
   /* -------------------------------------------------------------------
      LEADERBOARD MODAL (PERSONAL + ONLINE GOOGLE OAUTH / SHEETS)
      ------------------------------------------------------------------- */
-  _openLeaderboardModal(initialTab = null) {
+  _openLeaderboardModal(initialTab = null, initialBoard = null) {
     this.audio.init();
     this.audio.playRelayClick();
     if (initialTab) this.lbTab = initialTab;
+    this.lbBoard = initialBoard || (this.endlessMode ? 'ENDLESS' : 'REGULATION');
     this.lbModeFilter = this.arcade.enabled ? 'ARCADE' : 'ALL';
 
     if (this.state === 'PLAYING') {
@@ -7138,6 +7172,8 @@ export class AC130Simulator {
     if (callsignInput) callsignInput.value = this.leaderboard.callsign;
     const modeSel = document.getElementById('lb-filter-mode');
     if (modeSel) modeSel.value = this.lbModeFilter;
+    const sortSel = document.getElementById('lb-filter-sort');
+    if (sortSel) sortSel.value = this.lbSort;
 
     document.getElementById('modal-leaderboard').classList.remove('hidden-ui');
     this._renderLeaderboardModal();
@@ -7181,6 +7217,16 @@ export class AC130Simulator {
   }
 
   async _submitCurrentRunOnline() {
+    const snap = this._getSubmittableSnapshotForBoard(this.lbBoard);
+    if (!snap) {
+      this._setLeaderboardStatus(
+        this.lbBoard === 'REGULATION'
+          ? 'Finish a Regulation mission first to submit an end-of-regulation score.'
+          : 'Enter Endless Overwatch after winning a mission to submit an Endless score.',
+        true
+      );
+      return;
+    }
     if (!this.leaderboard.isOnlineConfigured()) {
       this.lbTab = 'online';
       this.lbShowSetup = true;
@@ -7194,18 +7240,19 @@ export class AC130Simulator {
       this._setLeaderboardStatus('Click "Sign in with Google" above to submit verified online scores.', true);
       return;
     }
-    const snap = this._buildRunSnapshot();
-    this._setLeaderboardStatus('Verifying Google OAuth token & posting score...', false);
+    this._setLeaderboardStatus(`Verifying Google OAuth token & posting ${snap.runType} score...`, false);
     const res = await this.leaderboard.submitOnlineScore(snap);
     if (res.ok) {
       this.onlineSubmittedThisRun = true;
       this.audio.playScoreCommit();
       this._setLeaderboardStatus(
-        `Submitted to Online Leaderboard${res.rank ? ` (Rank #${res.rank})` : ''} • v${APP_VERSION}!`,
+        `Submitted ${snap.runType} score online${res.rank ? ` (Rank #${res.rank})` : ''} • v${APP_VERSION}!`,
         false
       );
       const saveNote = document.getElementById('debrief-save-note');
-      if (saveNote) saveNote.textContent = `ONLINE SCORE VERIFIED${res.rank ? ` (#${res.rank})` : ''} • v${APP_VERSION}`;
+      if (saveNote && snap.runType === 'REGULATION') {
+        saveNote.textContent = `ONLINE REGULATION SCORE VERIFIED${res.rank ? ` (#${res.rank})` : ''} • v${APP_VERSION}`;
+      }
     } else {
       this._setLeaderboardStatus(res.error || 'Online submission failed.', true);
     }
@@ -7214,10 +7261,17 @@ export class AC130Simulator {
 
   _renderLeaderboardModal() {
     const isOnline = this.lbTab === 'online';
+    const isEndlessBoard = this.lbBoard === 'ENDLESS';
     const tabPersonal = document.getElementById('lb-tab-personal');
     const tabOnline = document.getElementById('lb-tab-online');
     if (tabPersonal) tabPersonal.classList.toggle('active', !isOnline);
     if (tabOnline) tabOnline.classList.toggle('active', isOnline);
+
+    const btnReg = document.getElementById('lb-board-regulation');
+    const btnEnd = document.getElementById('lb-board-endless');
+    if (btnReg) btnReg.classList.toggle('primary', !isEndlessBoard);
+    if (btnEnd) btnEnd.classList.toggle('primary', isEndlessBoard);
+    document.getElementById('lb-sort-wrap')?.classList.toggle('hidden-ui', !isEndlessBoard);
 
     document.getElementById('lb-personal-controls')?.classList.toggle('hidden-ui', isOnline);
     document.getElementById('lb-online-controls')?.classList.toggle('hidden-ui', !isOnline);
@@ -7291,31 +7345,94 @@ export class AC130Simulator {
       }
     }
 
-    // Update current run summary bar
-    const snap = this._buildRunSnapshot();
+    // Update current run action strip strictly per board rules (Regulation = end-of-mission only; Endless = live Endless save)
+    const snap = this._getSubmittableSnapshotForBoard(this.lbBoard);
     const sumEl = document.getElementById('lb-current-run-summary');
-    if (sumEl) {
-      sumEl.textContent = `CURRENT RUN (${snap.mode} • v${APP_VERSION}): ${snap.score.toLocaleString()} PTS • ${snap.kills} KIA • ${snap.bestLaunchM.toFixed(1)}M ARC`;
+    const btnSave = document.getElementById('btn-lb-save-current');
+    const btnSubmit = document.getElementById('btn-lb-submit-current');
+    if (sumEl && btnSave && btnSubmit) {
+      if (snap) {
+        btnSave.disabled = false;
+        btnSubmit.disabled = false;
+        btnSave.classList.remove('opacity-40');
+        btnSubmit.classList.remove('opacity-40');
+        if (isEndlessBoard) {
+          sumEl.textContent = `ENDLESS (${snap.mode}): ${snap.score.toLocaleString()} PTS • ${snap.scorePerMin.toLocaleString()}/MIN • ${snap.kills} KIA • ${snap.vehKills} VEH • ${this._formatClock(snap.timeSec)}`;
+          btnSave.textContent = 'SAVE ENDLESS';
+          btnSubmit.textContent = 'SUBMIT ENDLESS';
+        } else {
+          sumEl.textContent = `END OF REGULATION (${snap.mode}): ${snap.score.toLocaleString()} PTS • ${snap.kills} KIA • ${snap.vehKills} VEH • ${this._formatClock(snap.timeSec)}`;
+          btnSave.textContent = 'SAVE REGULATION';
+          btnSubmit.textContent = 'SUBMIT REGULATION';
+        }
+      } else {
+        btnSave.disabled = true;
+        btnSubmit.disabled = true;
+        btnSave.classList.add('opacity-40');
+        btnSubmit.classList.add('opacity-40');
+        sumEl.textContent = isEndlessBoard
+          ? 'ENDLESS BOARD — WIN REGULATION & ENTER ENDLESS OVERWATCH TO LOG SCORE'
+          : 'REGULATION BOARD — FINISH MISSION (END OF REGULATION) TO RECORD SCORE';
+        btnSave.textContent = isEndlessBoard ? 'SAVE ENDLESS' : 'SAVE REGULATION';
+        btnSubmit.textContent = isEndlessBoard ? 'SUBMIT ENDLESS' : 'SUBMIT REGULATION';
+      }
+    }
+
+    // Render dynamic table header for Regulation vs Endless columns
+    const thead = document.getElementById('lb-table-head');
+    if (thead) {
+      if (isEndlessBoard) {
+        thead.innerHTML = `<tr>
+          <th class="py-2 px-2.5">#</th>
+          <th class="py-2 px-2">PILOT</th>
+          <th class="py-2 px-2 text-right">SCORE</th>
+          <th class="py-2 px-2 text-right">SCORE/MIN</th>
+          <th class="py-2 px-2 text-right">ENEMIES</th>
+          <th class="py-2 px-2 text-right">VEHICLES</th>
+          <th class="py-2 px-2 text-right">TIME</th>
+          <th class="py-2 px-2 text-center">VER</th>
+          <th class="py-2 px-2.5 text-right hidden md:table-cell">DATE</th>
+        </tr>`;
+      } else {
+        thead.innerHTML = `<tr>
+          <th class="py-2 px-2.5">#</th>
+          <th class="py-2 px-2">PILOT</th>
+          <th class="py-2 px-2 text-right">SCORE</th>
+          <th class="py-2 px-2 text-right">KIA</th>
+          <th class="py-2 px-2 text-right">VEH</th>
+          <th class="py-2 px-2 text-right">STRK</th>
+          <th class="py-2 px-2 text-right">MAX ARC</th>
+          <th class="py-2 px-2 hidden sm:table-cell">AO</th>
+          <th class="py-2 px-2 text-center">VER</th>
+          <th class="py-2 px-2.5 text-right hidden md:table-cell">DATE</th>
+        </tr>`;
+      }
     }
 
     // Render leaderboard rows
     const tbody = document.getElementById('lb-table-body');
     if (!tbody) return;
-    const filters = { version: this.lbVersionFilter, mode: this.lbModeFilter };
+    const colSpan = isEndlessBoard ? 9 : 10;
+    const filters = {
+      version: this.lbVersionFilter,
+      mode: this.lbModeFilter,
+      runType: this.lbBoard,
+      sortBy: isEndlessBoard ? this.lbSort : 'score'
+    };
     const rows = isOnline
       ? this.leaderboard.getOnlineScores(filters)
       : this.leaderboard.getPersonalScores(filters);
 
     if (isOnline && !this.leaderboard.isOnlineConfigured()) {
-      tbody.innerHTML = `<tr><td colspan="9" class="py-8 px-4 text-center opacity-70 font-sans">Online Leaderboard not connected yet. Follow the free setup panel above to link your Google Sheet + Google OAuth Client ID.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="${colSpan}" class="py-8 px-4 text-center opacity-70 font-sans">Online Leaderboard not connected yet. Follow the free setup panel above to link your Google Sheet + Google OAuth Client ID.</td></tr>`;
       return;
     }
     if (isOnline && this.leaderboard.onlineLoading && rows.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="9" class="py-8 px-4 text-center text-emerald-300">Querying Google Sheets leaderboard...</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="${colSpan}" class="py-8 px-4 text-center text-emerald-300">Querying Google Sheets leaderboard...</td></tr>`;
       return;
     }
     if (rows.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="9" class="py-8 px-4 text-center opacity-65 font-sans">No scores recorded for ${this.lbVersionFilter === 'ALL' ? 'any version' : `v${this.lbVersionFilter}`} (${this.lbModeFilter}) yet. Finish a mission or click SAVE PERSONAL / SUBMIT ONLINE above!</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="${colSpan}" class="py-8 px-4 text-center opacity-65 font-sans">No ${this.lbBoard.toLowerCase()} scores recorded for ${this.lbVersionFilter === 'ALL' ? 'any version' : `v${this.lbVersionFilter}`} (${this.lbModeFilter}) yet.</td></tr>`;
       return;
     }
 
@@ -7333,11 +7450,27 @@ export class AC130Simulator {
       const avatarHtml = r.avatar
         ? `<img src="${esc(r.avatar)}" alt="" class="w-4 h-4 rounded-full inline-block mr-1.5 align-middle" />`
         : '';
+
+      if (isEndlessBoard) {
+        return `<tr class="${isMe ? 'bg-emerald-500/10' : 'hover:bg-white/5'}">
+          <td class="py-2 px-2.5 ${rankStyle}">#${rank}</td>
+          <td class="py-2 px-2 font-bold whitespace-nowrap">${avatarHtml}${esc(r.player)}</td>
+          <td class="py-2 px-2 text-right font-bold text-amber-200">${r.score.toLocaleString()}</td>
+          <td class="py-2 px-2 text-right font-bold text-cyan-200">${(r.scorePerMin || 0).toLocaleString()}</td>
+          <td class="py-2 px-2 text-right">${r.kills}</td>
+          <td class="py-2 px-2 text-right">${r.vehKills}</td>
+          <td class="py-2 px-2 text-right opacity-85 whitespace-nowrap">${this._formatClock(r.timeSec)}</td>
+          <td class="py-2 px-2 text-center">${verBadge}</td>
+          <td class="py-2 px-2.5 text-right hidden md:table-cell opacity-65 whitespace-nowrap">${esc(dStr)}</td>
+        </tr>`;
+      }
+
       return `<tr class="${isMe ? 'bg-emerald-500/10' : 'hover:bg-white/5'}">
         <td class="py-2 px-2.5 ${rankStyle}">#${rank}</td>
         <td class="py-2 px-2 font-bold whitespace-nowrap">${avatarHtml}${esc(r.player)}</td>
         <td class="py-2 px-2 text-right font-bold text-amber-200">${r.score.toLocaleString()}</td>
         <td class="py-2 px-2 text-right">${r.kills}</td>
+        <td class="py-2 px-2 text-right">${r.vehKills}</td>
         <td class="py-2 px-2 text-right opacity-85">${r.bestStreak}</td>
         <td class="py-2 px-2 text-right opacity-85">${r.bestLaunchM ? `${r.bestLaunchM.toFixed(1)}m` : '-'}</td>
         <td class="py-2 px-2 hidden sm:table-cell opacity-75 truncate max-w-[130px]">${esc(r.ao)}</td>
@@ -7760,8 +7893,22 @@ export class AC130Simulator {
     });
     document.getElementById('btn-lb-close')?.addEventListener('click', () => this._closeLeaderboardModal());
     document.getElementById('btn-debrief-submit-online')?.addEventListener('click', () => {
-      this._openLeaderboardModal('online');
+      this._openLeaderboardModal('online', 'REGULATION');
       if (this.leaderboard.isSignedIn()) this._submitCurrentRunOnline();
+    });
+
+    document.querySelectorAll('[data-lb-board]').forEach((bBtn) => {
+      bBtn.addEventListener('click', () => {
+        this.audio.playRelayClick();
+        this.lbBoard = bBtn.dataset.lbBoard || 'REGULATION';
+        this._setLeaderboardStatus('', false);
+        this._renderLeaderboardModal();
+      });
+    });
+
+    document.getElementById('lb-filter-sort')?.addEventListener('change', (e) => {
+      this.lbSort = e.target.value || 'score';
+      this._renderLeaderboardModal();
     });
 
     document.querySelectorAll('.lb-tab').forEach((tabBtn) => {
@@ -7789,8 +7936,8 @@ export class AC130Simulator {
       this._renderLeaderboardModal();
     });
     document.getElementById('btn-lb-clear-personal')?.addEventListener('click', () => {
-      this.leaderboard.clearPersonalScores();
-      this._setLeaderboardStatus('Personal leaderboard cleared.', false);
+      this.leaderboard.clearPersonalScores(this.lbBoard);
+      this._setLeaderboardStatus(`Personal ${this.lbBoard.toLowerCase()} leaderboard cleared.`, false);
       this._renderLeaderboardModal();
     });
     document.getElementById('btn-lb-refresh-online')?.addEventListener('click', () => {
@@ -7820,10 +7967,11 @@ export class AC130Simulator {
       this._renderLeaderboardModal();
     });
     document.getElementById('btn-lb-save-current')?.addEventListener('click', () => {
-      const snap = this._buildRunSnapshot();
+      const snap = this._getSubmittableSnapshotForBoard(this.lbBoard);
+      if (!snap) return;
       const saved = this.leaderboard.savePersonalScore(snap);
       this.audio.playScoreCommit();
-      this._setLeaderboardStatus(`Saved to Personal Leaderboard (Rank #${saved.rank}) • v${APP_VERSION}!`, false);
+      this._setLeaderboardStatus(`Saved ${snap.runType} run to Personal Leaderboard (Rank #${saved.rank}) • v${APP_VERSION}!`, false);
       this._renderLeaderboardModal();
     });
     document.getElementById('btn-lb-submit-current')?.addEventListener('click', () => {
