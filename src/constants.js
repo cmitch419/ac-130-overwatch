@@ -10,6 +10,7 @@ export const WEAPONS = [
     short: '105MM',
     fov: 34,
     cooldown: 3.8,
+    overdriveCooldown: 0.26,
     speed: 195,
     radius: 17.5,
     damage: 280,
@@ -25,6 +26,7 @@ export const WEAPONS = [
     short: '40MM',
     fov: 22,
     cooldown: 0.42,
+    overdriveCooldown: 0.11,
     speed: 280,
     radius: 7.4,
     damage: 115,
@@ -40,6 +42,7 @@ export const WEAPONS = [
     short: '25MM',
     fov: 13,
     cooldown: 0.075,
+    overdriveCooldown: 0.032,
     speed: 370,
     radius: 3.1,
     damage: 44,
@@ -48,6 +51,23 @@ export const WEAPONS = [
     agc: 0.07,
     tracerLen: 2.8,
     tracerWidth: 0.14
+  },
+  {
+    id: 3,
+    name: 'B61 TACTICAL NUKE',
+    short: 'NUKE',
+    fov: 38,
+    cooldown: 1.6,
+    overdriveCooldown: 0.90,
+    speed: 145,
+    radius: 62.0,
+    damage: 1400,
+    spread: 0.0008,
+    shake: 3.2,
+    agc: 1.45,
+    tracerLen: 8.5,
+    tracerWidth: 0.85,
+    isNuke: true
   }
 ];
 

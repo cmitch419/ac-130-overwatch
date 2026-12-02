@@ -88,6 +88,31 @@ export class TacticalAudio {
       osc.start(t);
       osc.stop(t + 0.19);
       this._noiseBurst(0.11, 720, 0.28, t);
+    } else if (weaponId === 3) {
+      // Tactical Nuke release: deep bomb-bay clunk + descending whistle
+      const clunk = this.ctx.createOscillator();
+      const cg = this.ctx.createGain();
+      clunk.type = 'sine';
+      clunk.frequency.setValueAtTime(140, t);
+      clunk.frequency.exponentialRampToValueAtTime(34, t + 0.35);
+      cg.gain.setValueAtTime(0.65, t);
+      cg.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+      clunk.connect(cg);
+      cg.connect(this.master);
+      clunk.start(t);
+      clunk.stop(t + 0.42);
+
+      const whistle = this.ctx.createOscillator();
+      const wg = this.ctx.createGain();
+      whistle.type = 'sine';
+      whistle.frequency.setValueAtTime(1180, t + 0.06);
+      whistle.frequency.exponentialRampToValueAtTime(240, t + 1.25);
+      wg.gain.setValueAtTime(0.14, t + 0.06);
+      wg.gain.exponentialRampToValueAtTime(0.001, t + 1.3);
+      whistle.connect(wg);
+      wg.connect(this.master);
+      whistle.start(t + 0.06);
+      whistle.stop(t + 1.32);
     } else {
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
@@ -122,6 +147,21 @@ export class TacticalAudio {
       sub.stop(t + 0.92);
     } else if (weaponId === 1) {
       this._noiseBurst(0.42, 460, 0.34, t);
+    } else if (weaponId === 3) {
+      // Massive nuclear detonation: seismic sub-drop + multi-stage shockwave roar
+      this._noiseBurst(2.4, 180, 0.95, t);
+      this._noiseBurst(1.6, 520, 0.55, t + 0.08);
+      const sub = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(56, t);
+      sub.frequency.exponentialRampToValueAtTime(14, t + 2.2);
+      g.gain.setValueAtTime(0.85, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 2.35);
+      sub.connect(g);
+      g.connect(this.master);
+      sub.start(t);
+      sub.stop(t + 2.4);
     } else {
       this._noiseBurst(0.12, 950, 0.12, t);
     }
@@ -179,6 +219,28 @@ export class TacticalAudio {
       g.connect(this.master);
       osc.start(start);
       osc.stop(start + 0.26);
+    });
+  }
+
+  playPowerupPickup(type = 'zeroSpread') {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    const notes =
+      type === 'nuke' ? [330, 440, 554.37, 659.25, 880] :
+      type === 'noCooldown' ? [440, 587.33, 783.99, 1174.66] :
+      [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = type === 'nuke' ? 'sawtooth' : 'triangle';
+      const start = t + idx * 0.055;
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.16, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(start);
+      osc.stop(start + 0.30);
     });
   }
 

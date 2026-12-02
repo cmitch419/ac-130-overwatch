@@ -18,7 +18,91 @@ export class ArcadeManager {
     this.comboTimer = 0;
     this.calloutTimer = 0;
     this.popups = [];
+    // Stackable Arcade Power-Ups
+    this.zeroSpreadTimer = 0;
+    this.noCooldownTimer = 0;
+    this.nukes = 0;
+    this.maxNukes = 3;
     this._syncHUD();
+  }
+
+  hasZeroSpread() {
+    return this.enabled && this.zeroSpreadTimer > 0;
+  }
+
+  hasNoCooldown() {
+    return this.enabled && this.noCooldownTimer > 0;
+  }
+
+  hasNuke() {
+    return this.enabled && this.nukes > 0;
+  }
+
+  grantPowerup(type, worldPos) {
+    if (!this.enabled) return null;
+    const mult = this.getMultiplier();
+    let result = { type, text: '', radio: '' };
+
+    if (type === 'zeroSpread') {
+      const wasActive = this.zeroSpreadTimer > 0;
+      this.zeroSpreadTimer = Math.min(36, wasActive ? this.zeroSpreadTimer + 12 : 18);
+      const pts = Math.round(150 * mult);
+      this.score += pts;
+      this.addPopup(worldPos, `◎ 0° SPREAD! (${Math.round(this.zeroSpreadTimer)}s) +${pts}`, '#67e8f9');
+      this.showCallout(
+        wasActive ? '0° SPREAD EXTENDED!' : 'DEADEYE — 0° SPREAD!',
+        `PINPOINT BALLISTICS ${Math.round(this.zeroSpreadTimer)}s // +${pts} PTS`,
+        2,
+        true
+      );
+      result.radio = 'Fire-control laser locked — zero bullet spread active!';
+    } else if (type === 'noCooldown') {
+      const wasActive = this.noCooldownTimer > 0;
+      this.noCooldownTimer = Math.min(28, wasActive ? this.noCooldownTimer + 10 : 14);
+      const pts = Math.round(150 * mult);
+      this.score += pts;
+      this.addPopup(worldPos, `⚡ OVERDRIVE! (${Math.round(this.noCooldownTimer)}s) +${pts}`, '#fde047');
+      this.showCallout(
+        wasActive ? 'OVERDRIVE EXTENDED!' : 'OVERDRIVE — NO COOLDOWN!',
+        `UNLIMITED RAPID FIRE ${Math.round(this.noCooldownTimer)}s // +${pts} PTS`,
+        3,
+        true
+      );
+      result.radio = 'Autoloader safeties bypassed — full rapid-fire overdrive!';
+    } else if (type === 'nuke') {
+      if (this.nukes < this.maxNukes) {
+        this.nukes++;
+        const pts = Math.round(200 * mult);
+        this.score += pts;
+        this.addPopup(worldPos, `☢ +1 NUKE [${this.nukes}/${this.maxNukes}] +${pts}`, '#fb923c');
+        this.showCallout(
+          `+1 TACTICAL NUKE! [${this.nukes}/${this.maxNukes}]`,
+          `PRESS [4] TO ARM B61 WARHEAD // +${pts} PTS`,
+          3,
+          true
+        );
+        result.radio = `B61 tactical warhead armed on Station 4 (${this.nukes}/${this.maxNukes} banked).`;
+      } else {
+        const pts = Math.round(500 * mult);
+        this.score += pts;
+        this.addPopup(worldPos, `☢ NUKE BAY FULL! +${pts}`, '#fb923c');
+        this.showCallout('NUKE BAY FULL [3/3]!', `BONUS OVERFLOW // +${pts} PTS`, 2, true);
+        result.radio = 'Station 4 nuclear bay at maximum capacity (3/3).';
+      }
+    }
+
+    if (this.audio && typeof this.audio.playPowerupPickup === 'function') {
+      this.audio.playPowerupPickup(type);
+    }
+    this._syncHUD();
+    return result;
+  }
+
+  consumeNuke() {
+    if (!this.enabled || this.nukes <= 0) return false;
+    this.nukes--;
+    this._syncHUD();
+    return true;
   }
 
   setEnabled(flag) {
@@ -49,8 +133,21 @@ export class ArcadeManager {
     if (this.calloutTimer > 0) {
       this.calloutTimer -= dt;
       if (this.calloutTimer <= 0) {
-        document.getElementById('arcade-callout').classList.add('hidden-ui');
+        const el = document.getElementById('arcade-callout');
+        if (el) el.classList.add('hidden-ui');
       }
+    }
+    let powerupChanged = false;
+    if (this.zeroSpreadTimer > 0) {
+      this.zeroSpreadTimer = Math.max(0, this.zeroSpreadTimer - dt);
+      powerupChanged = true;
+    }
+    if (this.noCooldownTimer > 0) {
+      this.noCooldownTimer = Math.max(0, this.noCooldownTimer - dt);
+      powerupChanged = true;
+    }
+    if (powerupChanged) {
+      this._syncPowerupHUD();
     }
     for (let i = this.popups.length - 1; i >= 0; i--) {
       this.popups[i].age += dt;
@@ -71,18 +168,24 @@ export class ArcadeManager {
     });
   }
 
-  showCallout(title, sub, tier = 1) {
+  showCallout(title, sub, tier = 1, silent = false) {
     if (!this.enabled) return;
-    const box = document.getElementById('arcade-callout');
-    const tEl = document.getElementById('arcade-callout-title');
-    const sEl = document.getElementById('arcade-callout-sub');
-    tEl.textContent = title;
-    sEl.textContent = sub;
-    box.classList.remove('hidden-ui', 'arcade-pop');
-    void box.offsetWidth; // restart keyframe animation cleanly
-    box.classList.add('arcade-pop');
+    if (typeof document !== 'undefined') {
+      const box = document.getElementById('arcade-callout');
+      const tEl = document.getElementById('arcade-callout-title');
+      const sEl = document.getElementById('arcade-callout-sub');
+      if (box && tEl && sEl) {
+        tEl.textContent = title;
+        sEl.textContent = sub;
+        box.classList.remove('hidden-ui', 'arcade-pop');
+        void box.offsetWidth; // restart keyframe animation cleanly
+        box.classList.add('arcade-pop');
+      }
+    }
     this.calloutTimer = 2.25;
-    this.audio.playArcadeStinger(tier);
+    if (!silent && this.audio && typeof this.audio.playArcadeStinger === 'function') {
+      this.audio.playArcadeStinger(tier);
+    }
   }
 
   awardBonus(worldPos, label, basePts, tier = 1) {
@@ -170,9 +273,47 @@ export class ArcadeManager {
     }
   }
 
+  _syncPowerupHUD() {
+    if (typeof document === 'undefined') return;
+    const rowSpread = document.getElementById('pu-row-spread');
+    const timeSpread = document.getElementById('pu-time-spread');
+    if (rowSpread && timeSpread) {
+      rowSpread.classList.toggle('hidden-ui', this.zeroSpreadTimer <= 0);
+      if (this.zeroSpreadTimer > 0) {
+        timeSpread.textContent = `${this.zeroSpreadTimer.toFixed(1)}s`;
+      }
+    }
+
+    const rowOver = document.getElementById('pu-row-overdrive');
+    const timeOver = document.getElementById('pu-time-overdrive');
+    if (rowOver && timeOver) {
+      rowOver.classList.toggle('hidden-ui', this.noCooldownTimer <= 0);
+      if (this.noCooldownTimer > 0) {
+        timeOver.textContent = `${this.noCooldownTimer.toFixed(1)}s`;
+      }
+    }
+
+    const countNuke = document.getElementById('pu-count-nuke');
+    if (countNuke) {
+      countNuke.textContent = `${this.nukes} / ${this.maxNukes}`;
+    }
+
+    const btnNuke = document.getElementById('btn-wpn-3');
+    if (btnNuke) {
+      btnNuke.classList.toggle('hidden-ui', !this.enabled);
+      btnNuke.textContent = `4: NUKE [${this.nukes}/${this.maxNukes}]`;
+      btnNuke.classList.toggle('nuke-armed', this.nukes > 0);
+      btnNuke.classList.toggle('nuke-empty', this.nukes <= 0);
+    }
+  }
+
   _syncHUD() {
-    document.getElementById('arcade-score').textContent = this.score.toLocaleString();
-    document.getElementById('arcade-streak').textContent = `${this.streak} // x${this.getMultiplier().toFixed(1)}`;
+    if (typeof document === 'undefined') return;
+    const scoreEl = document.getElementById('arcade-score');
+    const streakEl = document.getElementById('arcade-streak');
+    if (scoreEl) scoreEl.textContent = this.score.toLocaleString();
+    if (streakEl) streakEl.textContent = `${this.streak} // x${this.getMultiplier().toFixed(1)}`;
+    this._syncPowerupHUD();
   }
 }
 

@@ -51,7 +51,9 @@ export class AC130Simulator {
     this.currentFov = WEAPONS[0].fov;
 
     this.weaponIdx = 0;
-    this.weaponCooldowns = [0, 0, 0];
+    this.weaponCooldowns = [0, 0, 0, 0];
+    this.powerups = [];
+    this.powerupTimer = 3.5;
     this.gatlingHeat = 0;
     this.gatlingOverheated = false;
     this.isFiring = false;
@@ -94,6 +96,8 @@ export class AC130Simulator {
     this.projectiles = [];
     this.effects = [];
     this.craters = [];
+    this.powerups = [];
+    this.powerupTimer = 3.5;
     this.heli = null;
 
     this._initRendererAndScenes();
@@ -945,6 +949,8 @@ export class AC130Simulator {
     this.projectiles = [];
     this.effects = [];
     this.craters = [];
+    this.powerups = [];
+    this.powerupTimer = 3.5;
     this.heli = null;
     this.manualWaypoint = null;
     this.navDirty = true;
@@ -962,7 +968,12 @@ export class AC130Simulator {
     this.lastDangerRadioTime = -10;
     this.stats = { kills: 0, vehKills: 0, roundsFired: 0 };
     this.arcade.reset();
-    this.weaponCooldowns = [0, 0, 0];
+    this.weaponIdx = 0;
+    this.weaponCooldowns = [0, 0, 0, 0];
+    for (let i = 0; i < 4; i++) {
+      const b = document.getElementById(`btn-wpn-${i}`);
+      if (b) b.classList.toggle('active', i === 0);
+    }
     this.gatlingHeat = 0;
     this.gatlingOverheated = false;
 
@@ -2787,11 +2798,16 @@ export class AC130Simulator {
      COMBAT, AI, VEHICLES, EXTRACTION & BALLISTICS LOOP
      ------------------------------------------------------------------- */
   _updateCombat(dt) {
-    for (let i = 0; i < 3; i++) {
+    const overdrive = this.arcade.hasNoCooldown();
+    for (let i = 0; i < 4; i++) {
       if (this.weaponCooldowns[i] > 0) this.weaponCooldowns[i] = Math.max(0, this.weaponCooldowns[i] - dt);
     }
 
-    if (this.isFiring && this.weaponIdx === 2 && !this.gatlingOverheated) {
+    if (overdrive) {
+      // No-cooldown Overdrive prevents 25mm barrel overheat completely
+      this.gatlingOverheated = false;
+      this.gatlingHeat = Math.max(0, this.gatlingHeat - dt * 1.4);
+    } else if (this.isFiring && this.weaponIdx === 2 && !this.gatlingOverheated) {
       this.gatlingHeat = Math.min(1, this.gatlingHeat + dt * 0.28);
       if (this.gatlingHeat >= 1) {
         this.gatlingOverheated = true;
@@ -2863,6 +2879,7 @@ export class AC130Simulator {
     this._updateDebris(dt);
     this._updateHeli(dt);
     this._updateProjectilesAndVfx(dt);
+    this._updateArcadePowerups(dt);
     this.arcade.update(dt);
 
     if (this.manualWaypoint && this.waypointBeacon && this.waypointBeacon.group.visible) {
@@ -2879,9 +2896,10 @@ export class AC130Simulator {
     }
 
     const wpn = WEAPONS[this.weaponIdx];
+    const dangerRadius = wpn.isNuke ? wpn.radius * 0.38 + 8 : wpn.radius + 7;
     let dangerClose = false;
     for (const f of aliveFriendlies) {
-      if (Math.hypot(f.pos.x - this.aimTarget.x, f.pos.z - this.aimTarget.z) < wpn.radius + 7) {
+      if (Math.hypot(f.pos.x - this.aimTarget.x, f.pos.z - this.aimTarget.z) < dangerRadius) {
         dangerClose = true;
         break;
       }
@@ -3397,7 +3415,7 @@ export class AC130Simulator {
     }
 
     // Full 3D rigid-body launch / flip impulse (works on kill AND on already-destroyed wrecks!)
-    const power = (wpn.id === 0 ? 22.0 : (wpn.id === 1 ? 11.5 : 4.2)) * falloff / v.mass;
+    const power = (wpn.id === 3 ? 38.0 : (wpn.id === 0 ? 22.0 : (wpn.id === 1 ? 11.5 : 4.2))) * falloff / v.mass;
     v.physSleeping = false;
     this.navDirty = true;
     v.vel.x += awayX * power * (0.75 + Math.random() * 0.4);
@@ -4699,23 +4717,315 @@ export class AC130Simulator {
     }
   }
 
+  /* -------------------------------------------------------------------
+     ARCADE MODE SHOOTABLE POWER-UP DROPS
+     ------------------------------------------------------------------- */
+  _createPowerupModel(type) {
+    const root = new THREE.Group();
+
+    // Hot thermal supply crate with high-contrast frame ribs (reads crisply in WHOT & BHOT)
+    const coreMat = new THREE.MeshBasicMaterial({ color: 0xfefefe });
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0x383838 });
+    const crate = new THREE.Group();
+    root.add(crate);
+
+    const core = new THREE.Mesh(this.assets.geo.box, coreMat);
+    core.scale.set(2.3, 1.9, 2.3);
+    core.position.y = 1.05;
+    crate.add(core);
+
+    for (const sy of [0.18, 1.92]) {
+      const band = new THREE.Mesh(this.assets.geo.box, frameMat);
+      band.scale.set(2.55, 0.24, 2.55);
+      band.position.y = sy;
+      crate.add(band);
+    }
+    for (const sx of [-1.15, 1.15]) {
+      for (const sz of [-1.15, 1.15]) {
+        const post = new THREE.Mesh(this.assets.geo.box, frameMat);
+        post.scale.set(0.24, 2.05, 0.24);
+        post.position.set(sx, 1.05, sz);
+        crate.add(post);
+      }
+    }
+
+    // Floating rotating emblem above crate to distinguish type in 3D FLIR silhouette
+    const emblem = new THREE.Group();
+    emblem.position.y = 3.5;
+    root.add(emblem);
+    const emblemMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    if (type === 'zeroSpread') {
+      const r1 = new THREE.Mesh(this.assets.geo.torusThin, emblemMat);
+      r1.scale.setScalar(1.9);
+      emblem.add(r1);
+      const dot = new THREE.Mesh(this.assets.geo.sphere8, emblemMat);
+      dot.scale.setScalar(0.65);
+      emblem.add(dot);
+    } else if (type === 'noCooldown') {
+      const bolt1 = new THREE.Mesh(this.assets.geo.box, emblemMat);
+      bolt1.scale.set(0.55, 1.7, 0.35);
+      bolt1.rotation.z = -0.35;
+      bolt1.position.set(-0.2, 0.35, 0);
+      emblem.add(bolt1);
+      const bolt2 = new THREE.Mesh(this.assets.geo.box, emblemMat);
+      bolt2.scale.set(0.55, 1.7, 0.35);
+      bolt2.rotation.z = -0.35;
+      bolt2.position.set(0.25, -0.35, 0);
+      emblem.add(bolt2);
+    } else {
+      // Tactical Nuke warhead + orbital ring silhouette
+      const body = new THREE.Mesh(this.assets.geo.cyl8, emblemMat);
+      body.scale.set(0.75, 1.85, 0.75);
+      body.rotation.z = 0.45;
+      emblem.add(body);
+      const nose = new THREE.Mesh(this.assets.geo.cone8, emblemMat);
+      nose.scale.set(0.75, 0.85, 0.75);
+      nose.rotation.z = 0.45;
+      nose.position.set(-0.52, 1.15, 0);
+      emblem.add(nose);
+      const halo = new THREE.Mesh(this.assets.geo.torusThin, emblemMat);
+      halo.scale.setScalar(2.2);
+      halo.rotation.x = Math.PI * 0.35;
+      emblem.add(halo);
+    }
+
+    // Pulsing thermal beacon ring & vertical IR strobe flare
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const ring = new THREE.Mesh(this.assets.geo.ring, ringMat);
+    ring.position.y = 0.22;
+    ring.scale.setScalar(3.4);
+    root.add(ring);
+
+    const flareMat = new THREE.SpriteMaterial({
+      map: this.assets.strobeTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const flare = new THREE.Sprite(flareMat);
+    flare.position.y = 3.5;
+    flare.scale.set(7.5, 7.5, 1);
+    root.add(flare);
+
+    // Parachute canopy + shroud lines (visible while descending)
+    const chute = new THREE.Group();
+    chute.position.y = 5.4;
+    const canopyMat = new THREE.MeshLambertMaterial({ color: 0xb6b6b6, side: THREE.DoubleSide });
+    const canopy = new THREE.Mesh(this.assets.geo.hemiDome, canopyMat);
+    canopy.scale.set(6.4, 3.6, 6.4);
+    chute.add(canopy);
+    for (const [sx, sz] of [[-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6]]) {
+      const line = new THREE.Mesh(this.assets.geo.cyl8, frameMat);
+      line.scale.set(0.08, 4.4, 0.08);
+      line.position.set(sx * 0.52, -1.9, sz * 0.52);
+      line.rotation.z = sx > 0 ? -0.34 : 0.34;
+      line.rotation.x = sz > 0 ? 0.34 : -0.34;
+      chute.add(line);
+    }
+    root.add(chute);
+
+    return { root, crate, emblem, ring, ringMat, flare, flareMat, chute };
+  }
+
+  _spawnArcadePowerup(forceType = null) {
+    if (!this.arcade.enabled) return null;
+
+    // Weighted random selection; gently favor Nuke if player has 0 banked, reduce if already at 3/3
+    let type = forceType;
+    if (!type) {
+      const nukeWeight = this.arcade.nukes >= this.arcade.maxNukes ? 0.12 : (this.arcade.nukes === 0 ? 0.34 : 0.26);
+      const spreadWeight = 0.37;
+      const roll = Math.random() * (nukeWeight + spreadWeight + 0.37);
+      if (roll < nukeWeight) type = 'nuke';
+      else if (roll < nukeWeight + spreadWeight) type = 'zeroSpread';
+      else type = 'noCooldown';
+    }
+
+    const focal = this._getCombatFocalPoint();
+    const aliveFriendlies = this.friendlies.filter((f) => f.alive && !f.boarded);
+
+    let chosen = null;
+    for (let attempt = 0; attempt < 28; attempt++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 28 + Math.random() * 78;
+      const cx = THREE.MathUtils.clamp(focal.x + Math.cos(ang) * dist, -145, 145);
+      const cz = THREE.MathUtils.clamp(focal.y + Math.sin(ang) * dist, -145, 145);
+      if (this._isBlockedByBuilding(cx, cz, 3.6) || this._isBlockedByWater(cx, cz)) continue;
+      if (aliveFriendlies.some((f) => Math.hypot(f.pos.x - cx, f.pos.z - cz) < 22)) continue;
+      if (this.powerups.some((p) => Math.hypot(p.pos.x - cx, p.pos.z - cz) < 24)) continue;
+      chosen = { x: cx, z: cz };
+      break;
+    }
+
+    if (!chosen) {
+      const resolved = this._resolveWalkablePoint(focal.x + 48, focal.y - 36, 3.0, true);
+      chosen = { x: resolved.x, z: resolved.z };
+    }
+
+    const groundY = this._getGroundHeight(chosen.x, chosen.z);
+    const startY = groundY + 56;
+    const model = this._createPowerupModel(type);
+    const pos = new THREE.Vector3(chosen.x, startY, chosen.z);
+    model.root.position.copy(pos);
+    this.fxGroup.add(model.root);
+
+    const meta =
+      type === 'zeroSpread' ? { label: '◎ 0° SPREAD', color: '#67e8f9' } :
+      type === 'noCooldown' ? { label: '⚡ OVERDRIVE', color: '#fde047' } :
+      { label: '☢ +1 NUKE', color: '#fb923c' };
+
+    const pu = {
+      type,
+      label: meta.label,
+      color: meta.color,
+      state: 'FALLING',
+      pos,
+      groundY,
+      age: 0,
+      groundAge: 0,
+      maxGroundAge: 32,
+      swayPhase: Math.random() * Math.PI * 2,
+      collected: false,
+      model
+    };
+    this.powerups.push(pu);
+    return pu;
+  }
+
+  _clearArcadePowerups() {
+    for (let i = 0; i < this.powerups.length; i++) {
+      this.fxGroup.remove(this.powerups[i].model.root);
+    }
+    this.powerups = [];
+  }
+
+  _collectArcadePowerup(pu) {
+    if (!pu || pu.collected) return;
+    pu.collected = true;
+    this.fxGroup.remove(pu.model.root);
+    const idx = this.powerups.indexOf(pu);
+    if (idx !== -1) this.powerups.splice(idx, 1);
+
+    // Bright thermal pickup burst ring
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+      side: THREE.DoubleSide
+    });
+    const ring = new THREE.Mesh(this.assets.geo.ring, ringMat);
+    ring.position.set(pu.pos.x, pu.pos.y + 1.0, pu.pos.z);
+    ring.scale.setScalar(1.5);
+    this.fxGroup.add(ring);
+    this.effects.push({
+      type: 'ring',
+      mesh: ring,
+      endScale: 15,
+      life: 0.45,
+      maxLife: 0.45
+    });
+
+    const granted = this.arcade.grantPowerup(pu.type, pu.pos);
+    if (pu.type === 'noCooldown') {
+      // Immediately clear active reload waits and barrel heat so rapid-fire begins instantly!
+      for (let i = 0; i < this.weaponCooldowns.length; i++) this.weaponCooldowns[i] = 0;
+      this.gatlingOverheated = false;
+      this.gatlingHeat = 0;
+    }
+    if (granted && granted.radio) {
+      this._addRadio('FIRE CONTROL', granted.radio);
+    }
+  }
+
+  _updateArcadePowerups(dt) {
+    if (!this.arcade.enabled) {
+      if (this.powerups.length > 0) this._clearArcadePowerups();
+      if (this.weaponIdx === 3) this._selectWeapon(0);
+      return;
+    }
+
+    this.powerupTimer -= dt;
+    if (this.powerupTimer <= 0 && this.powerups.length < 3) {
+      this._spawnArcadePowerup();
+      this.powerupTimer = 11.5 + Math.random() * 5.5;
+    }
+
+    for (let i = this.powerups.length - 1; i >= 0; i--) {
+      const pu = this.powerups[i];
+      pu.age += dt;
+
+      if (pu.state === 'FALLING') {
+        pu.pos.y -= 10.5 * dt;
+        const sway = Math.sin(this.elapsed * 2.4 + pu.swayPhase) * 0.16;
+        pu.model.root.rotation.z = sway;
+        if (pu.pos.y <= pu.groundY) {
+          pu.pos.y = pu.groundY;
+          pu.state = 'GROUNDED';
+          pu.model.root.rotation.z = 0;
+          pu.model.chute.visible = false;
+        }
+      } else {
+        pu.groundAge += dt;
+        if (pu.groundAge >= pu.maxGroundAge) {
+          this.fxGroup.remove(pu.model.root);
+          this.powerups.splice(i, 1);
+          continue;
+        }
+      }
+
+      const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 6.5 + pu.swayPhase);
+      const expiring = pu.state === 'GROUNDED' && (pu.maxGroundAge - pu.groundAge) < 5.0;
+      const blinkOn = !expiring || (Math.floor(this.elapsed * 10) % 2 === 0);
+
+      pu.model.root.position.copy(pu.pos);
+      pu.model.emblem.rotation.y += dt * 2.6;
+      pu.model.emblem.position.y = 3.5 + Math.sin(this.elapsed * 3.8 + pu.swayPhase) * 0.35;
+      pu.model.ring.scale.setScalar(3.0 + pulse * 2.1);
+      pu.model.ringMat.opacity = blinkOn ? (0.92 - pulse * 0.45) : 0.15;
+      pu.model.flareMat.opacity = blinkOn ? (0.55 + pulse * 0.42) : 0.1;
+      const fs = 6.2 + pulse * 3.2;
+      pu.model.flare.scale.set(fs, fs, 1);
+    }
+  }
+
   _fireWeapon() {
     const wpn = WEAPONS[this.weaponIdx];
     if (this.weaponCooldowns[this.weaponIdx] > 0) return;
-    if (this.weaponIdx === 2 && this.gatlingOverheated) return;
 
-    this.weaponCooldowns[this.weaponIdx] = wpn.cooldown;
+    const overdrive = this.arcade.hasNoCooldown();
+    if (this.weaponIdx === 2 && this.gatlingOverheated && !overdrive) return;
+
+    if (wpn.isNuke) {
+      if (!this.arcade.hasNuke()) {
+        this._selectWeapon(0);
+        return;
+      }
+      this.arcade.consumeNuke();
+    }
+
+    this.weaponCooldowns[this.weaponIdx] = overdrive ? wpn.overdriveCooldown : wpn.cooldown;
     this.stats.roundsFired++;
-    this.shakeAmp = Math.max(this.shakeAmp, wpn.shake * 0.42);
+    this.shakeAmp = Math.max(this.shakeAmp, wpn.shake * (wpn.isNuke ? 0.35 : 0.42));
     this.audio.playFire(wpn.id);
 
     const origin = this.camera.position.clone().add(new THREE.Vector3(0, -3.5, 0));
     const aimDir = this.aimTarget.clone().sub(origin).normalize();
 
-    aimDir.x += (Math.random() - 0.5) * wpn.spread * 2;
-    aimDir.y += (Math.random() - 0.5) * wpn.spread * 2;
-    aimDir.z += (Math.random() - 0.5) * wpn.spread * 2;
-    aimDir.normalize();
+    const effSpread = this.arcade.hasZeroSpread() ? 0 : wpn.spread;
+    if (effSpread > 0) {
+      aimDir.x += (Math.random() - 0.5) * effSpread * 2;
+      aimDir.y += (Math.random() - 0.5) * effSpread * 2;
+      aimDir.z += (Math.random() - 0.5) * effSpread * 2;
+      aimDir.normalize();
+    }
 
     const mesh = new THREE.Mesh(
       this.assets.geo.box,
@@ -4733,6 +5043,13 @@ export class AC130Simulator {
       mesh,
       age: 0
     });
+
+    if (wpn.isNuke) {
+      this._addRadio('SPECTRE 1-1', `B61 away! Impact imminent (${this.arcade.nukes}/${this.arcade.maxNukes} remaining).`);
+      if (this.arcade.nukes <= 0) {
+        this._selectWeapon(0);
+      }
+    }
   }
 
   _triggerExplosion(pos, wpn) {
@@ -4740,36 +5057,116 @@ export class AC130Simulator {
     this.shakeAmp = Math.max(this.shakeAmp, wpn.shake);
     this.agcFlash = Math.max(this.agcFlash, wpn.agc);
 
+    // Trigger any shootable Arcade power-up crates caught in the blast radius
+    if (this.arcade.enabled && this.powerups.length > 0) {
+      const puReach = wpn.radius + 4.8;
+      for (let i = this.powerups.length - 1; i >= 0; i--) {
+        const pu = this.powerups[i];
+        const d3 = pu.pos.distanceTo(pos);
+        const d2 = Math.hypot(pu.pos.x - pos.x, pu.pos.z - pos.z);
+        if (d3 < puReach || d2 < puReach) {
+          this._collectArcadePowerup(pu);
+        }
+      }
+    }
+
     const flashMesh = new THREE.Mesh(
       this.assets.geo.sphere12,
       new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1.0 })
     );
-    flashMesh.position.set(pos.x, pos.y + 0.6, pos.z);
-    flashMesh.scale.setScalar(wpn.radius * 0.35);
+    flashMesh.position.set(pos.x, pos.y + (wpn.isNuke ? 4.0 : 0.6), pos.z);
+    const fStart = wpn.isNuke ? 14.0 : wpn.radius * 0.35;
+    const fEnd = wpn.isNuke ? 76.0 : wpn.radius * 1.45;
+    const fLife = wpn.isNuke ? 1.65 : (wpn.id === 0 ? 0.52 : (wpn.id === 1 ? 0.30 : 0.16));
+    flashMesh.scale.setScalar(fStart);
     this.fxGroup.add(flashMesh);
 
     this.effects.push({
       type: 'flash',
       mesh: flashMesh,
-      startScale: wpn.radius * 0.35,
-      endScale: wpn.radius * 1.45,
-      life: wpn.id === 0 ? 0.52 : (wpn.id === 1 ? 0.30 : 0.16),
-      maxLife: wpn.id === 0 ? 0.52 : (wpn.id === 1 ? 0.30 : 0.16)
+      startScale: fStart,
+      endScale: fEnd,
+      life: fLife,
+      maxLife: fLife
     });
 
-    if (wpn.id <= 1) {
-      const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+    if (wpn.id <= 1 || wpn.isNuke) {
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92, side: THREE.DoubleSide });
       const ring = new THREE.Mesh(this.assets.geo.ring, ringMat);
-      ring.position.set(pos.x, pos.y + 0.3, pos.z);
-      ring.scale.setScalar(1.5);
+      ring.position.set(pos.x, pos.y + 0.35, pos.z);
+      ring.scale.setScalar(wpn.isNuke ? 6.0 : 1.5);
       this.fxGroup.add(ring);
       this.effects.push({
         type: 'ring',
         mesh: ring,
-        endScale: wpn.radius * 1.7,
-        life: wpn.id === 0 ? 0.65 : 0.36,
-        maxLife: wpn.id === 0 ? 0.65 : 0.36
+        endScale: wpn.isNuke ? wpn.radius * 2.1 : wpn.radius * 1.7,
+        life: wpn.isNuke ? 1.75 : (wpn.id === 0 ? 0.65 : 0.36),
+        maxLife: wpn.isNuke ? 1.75 : (wpn.id === 0 ? 0.65 : 0.36)
       });
+
+      if (wpn.isNuke) {
+        // Secondary wide Mach shockwave ring + rising 3D thermal mushroom cloud
+        const ring2Mat = new THREE.MeshBasicMaterial({ color: 0xe8e8e8, transparent: true, opacity: 0.75, side: THREE.DoubleSide });
+        const ring2 = new THREE.Mesh(this.assets.geo.ring, ring2Mat);
+        ring2.position.set(pos.x, pos.y + 0.55, pos.z);
+        ring2.scale.setScalar(3.0);
+        this.fxGroup.add(ring2);
+        this.effects.push({
+          type: 'ring',
+          mesh: ring2,
+          endScale: wpn.radius * 2.75,
+          life: 2.35,
+          maxLife: 2.35
+        });
+
+        // Rising thermal stem
+        for (let s = 0; s < 6; s++) {
+          const spMat = new THREE.SpriteMaterial({
+            map: this.assets.smokeTex,
+            color: s < 3 ? 0xe0e0e0 : 0x707070,
+            transparent: true,
+            opacity: 0.82,
+            depthWrite: false
+          });
+          const sp = new THREE.Sprite(spMat);
+          sp.position.set(pos.x + (Math.random() - 0.5) * 4, pos.y + 3 + s * 4.2, pos.z + (Math.random() - 0.5) * 4);
+          sp.scale.set(14 + s * 1.8, 14 + s * 1.8, 1);
+          this.fxGroup.add(sp);
+          this.effects.push({
+            type: 'smoke',
+            mesh: sp,
+            vel: new THREE.Vector3((Math.random() - 0.5) * 1.8, 4.2 + s * 0.85, (Math.random() - 0.5) * 1.8),
+            startScale: 14 + s * 1.8,
+            endScale: 34 + s * 3.0,
+            life: 10.5,
+            maxLife: 10.5
+          });
+        }
+        // Billowing glowing mushroom cap ring
+        for (let c = 0; c < 10; c++) {
+          const ang = (c / 10) * Math.PI * 2;
+          const capMat = new THREE.SpriteMaterial({
+            map: this.assets.smokeTex,
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0.9,
+            depthWrite: false
+          });
+          const sp = new THREE.Sprite(capMat);
+          sp.position.set(pos.x + Math.cos(ang) * 11, pos.y + 18, pos.z + Math.sin(ang) * 11);
+          sp.scale.set(22, 22, 1);
+          this.fxGroup.add(sp);
+          this.effects.push({
+            type: 'smoke',
+            mesh: sp,
+            vel: new THREE.Vector3(Math.cos(ang) * 3.8, 5.2 + Math.random() * 1.5, Math.sin(ang) * 3.8),
+            startScale: 22,
+            endScale: 52,
+            life: 11.5,
+            maxLife: 11.5
+          });
+        }
+      }
     }
 
     const craterMat = new THREE.MeshBasicMaterial({
@@ -4780,22 +5177,22 @@ export class AC130Simulator {
     });
     const crater = new THREE.Mesh(this.assets.geo.crater, craterMat);
     crater.position.set(pos.x, pos.y + 0.12, pos.z);
-    crater.scale.setScalar(wpn.radius * 0.42);
+    crater.scale.setScalar(wpn.isNuke ? 34 : wpn.radius * 0.42);
     this.fxGroup.add(crater);
-    this.craters.push({ mesh: crater, age: 0, maxAge: wpn.id === 0 ? 20 : 11 });
+    this.craters.push({ mesh: crater, age: 0, maxAge: wpn.isNuke ? 36 : (wpn.id === 0 ? 20 : 11) });
     if (this.craters.length > 36) {
       const old = this.craters.shift();
       this.fxGroup.remove(old.mesh);
     }
 
-    const puffs = wpn.id === 0 ? 8 : (wpn.id === 1 ? 4 : 2);
+    const puffs = wpn.isNuke ? 12 : (wpn.id === 0 ? 8 : (wpn.id === 1 ? 4 : 2));
     for (let i = 0; i < puffs; i++) {
       this._spawnSmokePuff(
         pos.x + (Math.random() - 0.5) * wpn.radius * 0.55,
-        pos.y + 0.6 + Math.random() * 1.6,
+        pos.y + 0.6 + Math.random() * (wpn.isNuke ? 5.5 : 1.6),
         pos.z + (Math.random() - 0.5) * wpn.radius * 0.55,
         wpn.radius * (0.28 + Math.random() * 0.25),
-        wpn.id === 0 ? 6.5 : 3.2
+        wpn.isNuke ? 11.0 : (wpn.id === 0 ? 6.5 : 3.2)
       );
     }
 
@@ -4859,6 +5256,7 @@ export class AC130Simulator {
     }
 
     let hitFriendly = false;
+    const friendlyLethalR = wpn.isNuke ? wpn.radius * 0.35 : wpn.radius * 0.85;
     for (const f of this.friendlies) {
       if (f.boarded) continue;
       const d = Math.hypot(f.pos.x - pos.x, f.pos.z - pos.z);
@@ -4868,7 +5266,7 @@ export class AC130Simulator {
         }
         continue;
       }
-      if (d < wpn.radius * 0.85) {
+      if (d < friendlyLethalR) {
         hitFriendly = true;
         const dmg = wpn.damage * 0.45;
         f.hp -= dmg;
@@ -4883,6 +5281,11 @@ export class AC130Simulator {
 
     // Physical fear/panic evaluation for surviving NPCs on both sides
     this._applyThreatStimulus(pos, wpn.radius, wpn.damage, true);
+
+    if (wpn.isNuke && !hitFriendly) {
+      this.arcade.awardBonus(pos, 'TACTICAL NUKE DETONATED!', 400, 3);
+      this._addRadio('ALPHA 1-1', 'WHOA! Shielding NVGs — massive flash on the horizon! Entire sector leveled!');
+    }
 
     if (hitFriendly) {
       this.friendlyFireWarnings++;
@@ -4930,8 +5333,39 @@ export class AC130Simulator {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.age += dt;
+      const prevX = p.pos.x, prevY = p.pos.y, prevZ = p.pos.z;
       p.pos.addScaledVector(p.vel, dt);
       p.mesh.position.copy(p.pos);
+
+      // Direct mid-air or ground hit detection against shootable Arcade power-up crates
+      if (this.arcade.enabled && this.powerups.length > 0) {
+        let hitPowerup = null;
+        const segX = p.pos.x - prevX, segY = p.pos.y - prevY, segZ = p.pos.z - prevZ;
+        const segLenSq = segX * segX + segY * segY + segZ * segZ;
+        for (let k = this.powerups.length - 1; k >= 0; k--) {
+          const pu = this.powerups[k];
+          const cx = pu.pos.x, cy = pu.pos.y + 2.2, cz = pu.pos.z;
+          let t = 0;
+          if (segLenSq > 1e-6) {
+            t = THREE.MathUtils.clamp(((cx - prevX) * segX + (cy - prevY) * segY + (cz - prevZ) * segZ) / segLenSq, 0, 1);
+          }
+          const dx = cx - (prevX + segX * t);
+          const dy = cy - (prevY + segY * t);
+          const dz = cz - (prevZ + segZ * t);
+          if (dx * dx + dy * dy + dz * dz <= 4.4 * 4.4) {
+            hitPowerup = pu;
+            break;
+          }
+        }
+        if (hitPowerup) {
+          const impactPos = hitPowerup.pos.clone();
+          this._collectArcadePowerup(hitPowerup);
+          this.fxGroup.remove(p.mesh);
+          this.projectiles.splice(i, 1);
+          this._triggerExplosion(impactPos, p.weapon);
+          continue;
+        }
+      }
 
       const gy = getTerrainHeight(p.pos.x, p.pos.z);
       let hitBuilding = false;
@@ -5059,12 +5493,19 @@ export class AC130Simulator {
 
     const statusLine = document.getElementById('weapon-status-line');
     const cd = this.weaponCooldowns[this.weaponIdx];
-    if (this.weaponIdx === 2 && this.gatlingOverheated) {
-      statusLine.textContent = `${wpn.name} — OVERHEATED (${Math.round(this.gatlingHeat * 100)}%)`;
-    } else if (cd > 0.15) {
-      statusLine.textContent = `${wpn.name} — RELOADING ${cd.toFixed(1)}s`;
+    const modTags = [];
+    if (this.arcade.hasZeroSpread()) modTags.push(`0° SPREAD ${Math.ceil(this.arcade.zeroSpreadTimer)}s`);
+    if (this.arcade.hasNoCooldown()) modTags.push(`OVERDRIVE ${Math.ceil(this.arcade.noCooldownTimer)}s`);
+    const modSuffix = modTags.length > 0 ? `  [ ${modTags.join(' • ')} ]` : '';
+
+    if (this.weaponIdx === 3) {
+      statusLine.textContent = `${wpn.name} — ${this.arcade.nukes}/${this.arcade.maxNukes} ARMED${cd > 0.15 ? ` (${cd.toFixed(1)}s)` : ''}${modSuffix}`;
+    } else if (this.weaponIdx === 2 && this.gatlingOverheated && !this.arcade.hasNoCooldown()) {
+      statusLine.textContent = `${wpn.name} — OVERHEATED (${Math.round(this.gatlingHeat * 100)}%)${modSuffix}`;
+    } else if (cd > 0.15 && !this.arcade.hasNoCooldown()) {
+      statusLine.textContent = `${wpn.name} — RELOADING ${cd.toFixed(1)}s${modSuffix}`;
     } else {
-      statusLine.textContent = `${wpn.name} — READY`;
+      statusLine.textContent = `${wpn.name} — READY${modSuffix}`;
     }
 
     this._drawCompass();
@@ -5184,6 +5625,45 @@ export class AC130Simulator {
       ctx.beginPath();
       ctx.arc(cx, cy, 4, 0, Math.PI * 2);
       ctx.stroke();
+    } else if (this.weaponIdx === 3) {
+      // B61 Tactical Nuke reticle: wide dashed blast zone + radiation hazard ticks
+      ctx.save();
+      ctx.strokeStyle = this.isBlackHot ? 'rgba(154,52,18,0.92)' : 'rgba(251,146,60,0.95)';
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.lineWidth = 2.0;
+      ctx.setLineDash([10, 7]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, 86, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, 24, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 3 radiation trefoil sectors at 120° intervals
+      for (let k = 0; k < 3; k++) {
+        const a0 = k * ((Math.PI * 2) / 3) - Math.PI / 2 - 0.35;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 18, a0, a0 + 0.7);
+        ctx.lineTo(cx, cy);
+        ctx.closePath();
+        ctx.globalAlpha = 0.28;
+        ctx.fill();
+        ctx.globalAlpha = 1.0;
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(cx - 118, cy); ctx.lineTo(cx - 28, cy);
+      ctx.moveTo(cx + 28, cy); ctx.lineTo(cx + 118, cy);
+      ctx.moveTo(cx, cy - 110); ctx.lineTo(cx, cy - 28);
+      ctx.moveTo(cx, cy + 28); ctx.lineTo(cx, cy + 110);
+      ctx.stroke();
+
+      ctx.font = 'bold 11px "Share Tech Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`☢ B61 ARMED [${this.arcade.nukes}/${this.arcade.maxNukes}]`, cx, cy + 104);
+      ctx.restore();
     } else {
       ctx.beginPath();
       ctx.arc(cx, cy, 26, 0, Math.PI * 2);
@@ -5203,6 +5683,38 @@ export class AC130Simulator {
         ctx.arc(cx, cy, 34, -Math.PI * 0.75, -Math.PI * 0.75 + this.gatlingHeat * Math.PI * 1.5);
         ctx.stroke();
       }
+    }
+
+    // Active Arcade Power-Up reticle indicators (stackable!)
+    if (this.arcade.hasZeroSpread()) {
+      ctx.save();
+      ctx.strokeStyle = this.isBlackHot ? 'rgba(14,116,144,0.92)' : 'rgba(103,232,249,0.95)';
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 8); ctx.lineTo(cx + 8, cy); ctx.lineTo(cx, cy + 8); ctx.lineTo(cx - 8, cy);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.font = 'bold 10px "Share Tech Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`◎ 0° LOCK ${this.arcade.zeroSpreadTimer.toFixed(1)}s`, cx + 66, cy - 12);
+      ctx.restore();
+    }
+    if (this.arcade.hasNoCooldown()) {
+      ctx.save();
+      ctx.strokeStyle = this.isBlackHot ? 'rgba(161,98,7,0.92)' : 'rgba(253,224,71,0.95)';
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.lineWidth = 1.6;
+      const pR = 40 + Math.sin(this.elapsed * 14) * 2.5;
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, pR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = 'bold 10px "Share Tech Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`⚡ OVERDRIVE ${this.arcade.noCooldownTimer.toFixed(1)}s`, cx + 66, cy + 4);
+      ctx.restore();
     }
 
     if (!this.endlessMode) {
@@ -5290,6 +5802,51 @@ export class AC130Simulator {
         ctx.font = 'bold 11px "Share Tech Mono", monospace';
         ctx.textAlign = 'center';
         ctx.fillText(`ALPHA WP ${distM}M`, wx, wy - rOuter - 7);
+        ctx.restore();
+      }
+    }
+
+    // Shootable Arcade Power-Up 2D HUD target brackets (easy to spot & snipe through FLIR!)
+    if (this.arcade.enabled && this.powerups.length > 0) {
+      for (const pu of this.powerups) {
+        const p3 = new THREE.Vector3(pu.pos.x, pu.pos.y + 2.4, pu.pos.z).project(this.camera);
+        if (p3.z >= 1) continue;
+        const sx = (p3.x * 0.5 + 0.5) * w;
+        const sy = (-p3.y * 0.5 + 0.5) * h;
+        const col = this.isBlackHot ? '#142018' : pu.color;
+        const pulse = 1 + 0.14 * Math.sin(this.elapsed * 7 + pu.swayPhase);
+        const br = 14 * pulse;
+
+        ctx.save();
+        ctx.strokeStyle = col;
+        ctx.fillStyle = col;
+        ctx.lineWidth = 1.8;
+        // Corner target brackets
+        const k = 6;
+        ctx.beginPath();
+        ctx.moveTo(sx - br, sy - br + k); ctx.lineTo(sx - br, sy - br); ctx.lineTo(sx - br + k, sy - br);
+        ctx.moveTo(sx + br - k, sy - br); ctx.lineTo(sx + br, sy - br); ctx.lineTo(sx + br, sy - br + k);
+        ctx.moveTo(sx - br, sy + br - k); ctx.lineTo(sx - br, sy + br); ctx.lineTo(sx - br + k, sy + br);
+        ctx.moveTo(sx + br - k, sy + br); ctx.lineTo(sx + br, sy + br); ctx.lineTo(sx + br, sy + br - k);
+        ctx.stroke();
+
+        ctx.font = 'bold 11px "Share Tech Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(0,0,0,0.72)';
+        ctx.fillText(pu.label, sx + 1, sy - br - 6);
+        ctx.fillStyle = col;
+        ctx.fillText(pu.label, sx, sy - br - 7);
+
+        if (pu.state === 'FALLING') {
+          ctx.font = '10px "Share Tech Mono", monospace';
+          ctx.fillText('DROP — SHOOT!', sx, sy + br + 12);
+        } else {
+          const remPct = Math.max(0, 1 - pu.groundAge / pu.maxGroundAge);
+          ctx.fillStyle = 'rgba(0,0,0,0.55)';
+          ctx.fillRect(sx - 16, sy + br + 5, 32, 3);
+          ctx.fillStyle = col;
+          ctx.fillRect(sx - 16, sy + br + 5, 32 * remPct, 3);
+        }
         ctx.restore();
       }
     }
@@ -5523,11 +6080,24 @@ export class AC130Simulator {
     }
   }
 
-  _selectWeapon(idx) {
-    this.weaponIdx = ((idx % 3) + 3) % 3;
+  _selectWeapon(idx, explicit = false) {
+    const canNuke = this.arcade.hasNuke();
+    if (explicit && idx === 3) {
+      if (!this.arcade.enabled) return;
+      if (!canNuke) {
+        this.audio.playRelayClick();
+        this._addRadio('FIRE CONTROL', 'Station 4 empty — shoot a ☢ +1 NUKE drop to arm!');
+        return;
+      }
+      this.weaponIdx = 3;
+    } else {
+      const count = canNuke ? 4 : 3;
+      this.weaponIdx = ((idx % count) + count) % count;
+    }
     this.audio.playRelayClick();
-    for (let i = 0; i < 3; i++) {
-      document.getElementById(`btn-wpn-${i}`).classList.toggle('active', i === this.weaponIdx);
+    for (let i = 0; i < 4; i++) {
+      const b = document.getElementById(`btn-wpn-${i}`);
+      if (b) b.classList.toggle('active', i === this.weaponIdx);
     }
   }
 
@@ -5542,8 +6112,14 @@ export class AC130Simulator {
     this.audio.init();
     this.audio.playRelayClick();
     this.arcade.setEnabled(!this.arcade.enabled);
-    if (this.arcade.enabled && this.state === 'PLAYING') {
-      this.arcade.showCallout('ARCADE MODE ENGAGED!', 'MULTIKILLS • STREAKS • PHYSICS BONUSES', 2);
+    if (this.arcade.enabled) {
+      this.powerupTimer = Math.min(this.powerupTimer, 2.5);
+      if (this.state === 'PLAYING') {
+        this.arcade.showCallout('ARCADE MODE ENGAGED!', 'SHOOT SUPPLY DROPS: 0° SPREAD • OVERDRIVE • NUKES', 2);
+      }
+    } else {
+      this._clearArcadePowerups();
+      if (this.weaponIdx === 3) this._selectWeapon(0);
     }
   }
 
@@ -5582,13 +6158,15 @@ export class AC130Simulator {
         e.preventDefault();
         this._togglePolarity();
       } else if (e.code === 'Digit1') {
-        this._selectWeapon(0);
+        this._selectWeapon(0, true);
       } else if (e.code === 'Digit2') {
-        this._selectWeapon(1);
+        this._selectWeapon(1, true);
       } else if (e.code === 'Digit3') {
-        this._selectWeapon(2);
+        this._selectWeapon(2, true);
+      } else if (e.code === 'Digit4') {
+        this._selectWeapon(3, true);
       } else if (e.code === 'KeyF') {
-        this._selectWeapon(this.weaponIdx + 1);
+        this._selectWeapon(this.weaponIdx + 1, false);
       } else if (e.code === 'KeyE' && this.state === 'PLAYING') {
         this._setSquadWaypoint(this.aimTarget.x, this.aimTarget.z);
       } else if (e.code === 'KeyR' && this.state === 'PLAYING') {
@@ -5755,8 +6333,9 @@ export class AC130Simulator {
     document.getElementById('btn-debrief-realmap').addEventListener('click', () => this._openRealMapModal());
     document.getElementById('btn-realmap-close').addEventListener('click', () => this._closeRealMapModal());
 
-    for (let i = 0; i < 3; i++) {
-      document.getElementById(`btn-wpn-${i}`).addEventListener('click', () => this._selectWeapon(i));
+    for (let i = 0; i < 4; i++) {
+      const btn = document.getElementById(`btn-wpn-${i}`);
+      if (btn) btn.addEventListener('click', () => this._selectWeapon(i, true));
     }
 
     document.querySelectorAll('.insp-unit-btn').forEach((btn) => {
