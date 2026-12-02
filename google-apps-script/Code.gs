@@ -50,9 +50,10 @@ function verifyGoogleIdToken_(idToken) {
   if (GOOGLE_CLIENT_ID && GOOGLE_CLIENT_ID.indexOf('PASTE_YOUR_') === -1 && info.aud !== GOOGLE_CLIENT_ID) {
     return null;
   }
+  const emailHandle = info.email ? String(info.email).split('@')[0] : '';
   return {
     sub: String(info.sub),
-    name: String(info.name || info.given_name || info.email || 'PILOT').slice(0, 32),
+    name: String(info.name || info.given_name || emailHandle || 'PILOT').slice(0, 32),
     picture: String(info.picture || '')
   };
 }

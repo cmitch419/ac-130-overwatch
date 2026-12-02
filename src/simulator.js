@@ -7139,7 +7139,26 @@ export class AC130Simulator {
     if (btnSubmitOnline) {
       btnSubmitOnline.classList.toggle('hidden-ui', !this.leaderboard.isOnlineConfigured());
       btnSubmitOnline.disabled = false;
-      btnSubmitOnline.textContent = this.leaderboard.isSignedIn() ? 'SUBMIT REGULATION ONLINE' : 'SIGN IN TO SUBMIT ONLINE';
+      btnSubmitOnline.textContent = this.leaderboard.isSignedIn() ? 'SUBMITTING ONLINE...' : 'SIGN IN WITH GOOGLE TO POST';
+    }
+
+    // If already signed in with Google, automatically post the end-of-regulation score to the Online Sheet!
+    if (this.leaderboard.isOnlineConfigured() && this.leaderboard.isSignedIn()) {
+      if (btnSubmitOnline) btnSubmitOnline.disabled = true;
+      this.leaderboard.submitOnlineScore(snap).then((res) => {
+        if (res.ok) {
+          this.onlineSubmittedThisRun = true;
+          if (saveNote) {
+            saveNote.textContent = `SAVED PERSONAL (#${saved.rank}) & ONLINE${res.rank ? ` (#${res.rank})` : ''} as ${this.leaderboard.getActivePlayerName()} • v${APP_VERSION}`;
+          }
+          if (btnSubmitOnline) btnSubmitOnline.textContent = 'POSTED ONLINE ✓';
+        } else {
+          if (btnSubmitOnline) {
+            btnSubmitOnline.disabled = false;
+            btnSubmitOnline.textContent = 'RETRY ONLINE SUBMIT';
+          }
+        }
+      });
     }
 
     document.getElementById('btn-endless').classList.toggle('hidden-ui', !victory);

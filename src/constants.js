@@ -8,8 +8,8 @@ export const APP_VERSION = '0.5.0';
 // Optional free Online Leaderboard config (Google OAuth + Google Sheets via Apps Script).
 // See docs/ONLINE_LEADERBOARD_SETUP.md for the 5-minute $0 setup guide.
 export const LEADERBOARD_CONFIG = {
-  googleClientId: '',
-  appsScriptUrl: ''
+  googleClientId: '803863914917-tcrncpqh50l8553r9nbglo3tkg3pqhk0.apps.googleusercontent.com',
+  appsScriptUrl: 'https://script.google.com/macros/s/AKfycbywPt-zXyqDevyG9mrL6T0mKJvXxCi7CQSreRtl_JpkwNiKAhFaPadG6c3OsuOeGpbacg/exec'
 };
 
 export const WEAPONS = [

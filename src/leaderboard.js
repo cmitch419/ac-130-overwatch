@@ -167,10 +167,11 @@ export class LeaderboardManager {
   handleGoogleCredential(idToken) {
     const payload = LeaderboardManager.decodeJwtPayload(idToken);
     if (!payload || !payload.sub) return null;
+    const emailHandle = payload.email ? String(payload.email).split('@')[0] : '';
     this.user = {
       idToken,
       sub: payload.sub,
-      name: (payload.name || payload.given_name || payload.email || 'PILOT').slice(0, 32),
+      name: (payload.name || payload.given_name || emailHandle || 'PILOT').slice(0, 32),
       picture: payload.picture || '',
       exp: Number(payload.exp) || (Math.floor(Date.now() / 1000) + 3300)
     };
