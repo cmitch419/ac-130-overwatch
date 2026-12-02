@@ -113,6 +113,21 @@ export class TacticalAudio {
       wg.connect(this.master);
       whistle.start(t + 0.06);
       whistle.stop(t + 1.32);
+    } else if (weaponId === 4) {
+      // Swarm carrier missile ignition whoosh
+      this._noiseBurst(0.48, 1200, 0.36, t);
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(160, t);
+      osc.frequency.exponentialRampToValueAtTime(520, t + 0.22);
+      osc.frequency.exponentialRampToValueAtTime(190, t + 0.48);
+      g.gain.setValueAtTime(0.24, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.50);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.52);
     } else {
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
@@ -162,6 +177,9 @@ export class TacticalAudio {
       g.connect(this.master);
       sub.start(t);
       sub.stop(t + 2.4);
+    } else if (weaponId === 4) {
+      // Punchy micro-missile warhead crack
+      this._noiseBurst(0.32, 680, 0.28, t);
     } else {
       this._noiseBurst(0.12, 950, 0.12, t);
     }
@@ -222,11 +240,33 @@ export class TacticalAudio {
     });
   }
 
+  playSwarmBurst() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    // Rapid Macross-style 10-pod micro-missile ejection pop + rocket hiss cascade
+    this._noiseBurst(0.55, 2100, 0.28, t);
+    for (let i = 0; i < 6; i++) {
+      const start = t + i * 0.032;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(520 + i * 95, start);
+      osc.frequency.exponentialRampToValueAtTime(180, start + 0.09);
+      g.gain.setValueAtTime(0.14, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.10);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(start);
+      osc.stop(start + 0.11);
+    }
+  }
+
   playPowerupPickup(type = 'zeroSpread') {
     if (!this.ctx || this.muted) return;
     const t = this.ctx.currentTime;
     const notes =
       type === 'nuke' ? [330, 440, 554.37, 659.25, 880] :
+      type === 'swarm' ? [392.0, 523.25, 659.25, 987.77, 1318.51] :
       type === 'noCooldown' ? [440, 587.33, 783.99, 1174.66] :
       [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => {

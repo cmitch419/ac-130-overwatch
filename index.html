@@ -148,6 +148,28 @@
       color: #fff7ed;
     }
 
+    .hud-btn.swarm-armed {
+      border-color: rgba(192, 132, 252, 0.92);
+      color: #e9d5ff;
+      box-shadow: 0 0 12px rgba(192, 132, 252, 0.38);
+    }
+
+    .hud-btn.swarm-armed.active {
+      background: #a855f7;
+      color: #160724;
+      border-color: #d8b4fe;
+    }
+
+    body.bhot-mode .hud-btn.swarm-armed {
+      border-color: rgba(107, 33, 168, 0.95);
+      color: #581c87;
+    }
+
+    body.bhot-mode .hud-btn.swarm-armed.active {
+      background: #6b21a8;
+      color: #faf5ff;
+    }
+
     #reticle-canvas, #compass-canvas {
       pointer-events: none;
       display: block;
@@ -412,6 +434,10 @@
               <span>☢ NUKES [4]</span>
               <span id="pu-count-nuke" class="font-bold">0 / 3</span>
             </div>
+            <div id="pu-row-swarm" class="flex items-center justify-between gap-2 opacity-85">
+              <span>✦ SWARM [5]</span>
+              <span id="pu-count-swarm" class="font-bold">0 / 3</span>
+            </div>
           </div>
         </div>
       </div>
@@ -450,11 +476,12 @@
       <div id="weapon-status-line" class="hud-panel px-3 py-1 text-xs tracking-wider">
         105MM M102 HOWITZER — READY
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap justify-center items-center gap-2">
         <button id="btn-wpn-0" class="hud-btn active" data-wpn="0">1: 105MM</button>
         <button id="btn-wpn-1" class="hud-btn" data-wpn="1">2: 40MM</button>
         <button id="btn-wpn-2" class="hud-btn" data-wpn="2">3: 25MM</button>
         <button id="btn-wpn-3" class="hud-btn hidden-ui nuke-empty" data-wpn="3">4: NUKE [0/3]</button>
+        <button id="btn-wpn-4" class="hud-btn hidden-ui nuke-empty" data-wpn="4">5: SWARM [0/3]</button>
       </div>
     </div>
 
@@ -462,7 +489,7 @@
     <div class="fixed bottom-4 right-2 hidden md:block">
       <div class="hud-panel px-3 py-2 text-[11px] leading-relaxed opacity-85">
         <div><span class="font-bold">MOUSE / WASD</span> Slew Optics &nbsp;|&nbsp; <span class="font-bold">LMB / SPACE</span> Fire</div>
-        <div><span class="font-bold">1-4 / F / WHEEL</span> Weapon &nbsp;|&nbsp; <span class="font-bold">TAB / RMB</span> WHOT/BHOT</div>
+        <div><span class="font-bold">1-5 / F / WHEEL</span> Weapon &nbsp;|&nbsp; <span class="font-bold">TAB / RMB</span> WHOT/BHOT</div>
         <div><span class="font-bold">E / MMB</span> Squad Waypoint &nbsp;|&nbsp; <span class="font-bold">R</span> Auto Objective</div>
         <div><span class="font-bold">X</span> Arcade &nbsp;|&nbsp; <span class="font-bold">L</span> Ranks &nbsp;|&nbsp; <span class="font-bold">G</span> Real Map &nbsp;|&nbsp; <span class="font-bold">M</span> Recon &nbsp;|&nbsp; <span class="font-bold">P</span> Pause</div>
       </div>

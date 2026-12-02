@@ -77,6 +77,23 @@ export const WEAPONS = [
     tracerLen: 8.5,
     tracerWidth: 0.85,
     isNuke: true
+  },
+  {
+    id: 4,
+    name: 'AGM-176 MISSILE SWARM',
+    short: 'SWARM',
+    fov: 32,
+    cooldown: 1.4,
+    overdriveCooldown: 0.75,
+    speed: 135,
+    radius: 6.2,
+    damage: 145,
+    spread: 0.001,
+    shake: 0.55,
+    agc: 0.22,
+    tracerLen: 5.2,
+    tracerWidth: 0.42,
+    isSwarm: true
   }
 ];
 

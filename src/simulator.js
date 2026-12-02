@@ -61,9 +61,12 @@ export class AC130Simulator {
     this.currentFov = WEAPONS[0].fov;
 
     this.weaponIdx = 0;
-    this.weaponCooldowns = [0, 0, 0, 0];
+    this.weaponCooldowns = [0, 0, 0, 0, 0];
     this.powerups = [];
     this.powerupTimer = 3.5;
+    this.swarmMissiles = [];
+    this.missileTrails = [];
+    this._trailMat = null;
     this.gatlingHeat = 0;
     this.gatlingOverheated = false;
     this.isFiring = false;
@@ -108,6 +111,8 @@ export class AC130Simulator {
     this.craters = [];
     this.powerups = [];
     this.powerupTimer = 3.5;
+    this.swarmMissiles = [];
+    this.missileTrails = [];
     this.heli = null;
 
     // Restore any demolished buildings back to intact state on mission reset
@@ -1008,6 +1013,8 @@ export class AC130Simulator {
     this.craters = [];
     this.powerups = [];
     this.powerupTimer = 3.5;
+    this.swarmMissiles = [];
+    this.missileTrails = [];
     this.heli = null;
 
     // Restore any demolished buildings back to intact state on mission reset
@@ -1047,8 +1054,8 @@ export class AC130Simulator {
     this.lastEndedVictory = false;
     this.onlineSubmittedThisRun = false;
     this.weaponIdx = 0;
-    this.weaponCooldowns = [0, 0, 0, 0];
-    for (let i = 0; i < 4; i++) {
+    this.weaponCooldowns = [0, 0, 0, 0, 0];
+    for (let i = 0; i < 5; i++) {
       const b = document.getElementById(`btn-wpn-${i}`);
       if (b) b.classList.toggle('active', i === 0);
     }
@@ -2657,6 +2664,7 @@ export class AC130Simulator {
         minConstraints: null,
         flight: {
           active: false,
+          spent: false,
           arcDist: 0,
           peakAlt: 0,
           airCombo: 0,
@@ -2898,7 +2906,7 @@ export class AC130Simulator {
      ------------------------------------------------------------------- */
   _updateCombat(dt) {
     const overdrive = this.arcade.hasNoCooldown();
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       if (this.weaponCooldowns[i] > 0) this.weaponCooldowns[i] = Math.max(0, this.weaponCooldowns[i] - dt);
     }
 
@@ -2978,6 +2986,8 @@ export class AC130Simulator {
     this._updateDebris(dt);
     this._updateHeli(dt);
     this._updateProjectilesAndVfx(dt);
+    this._updateSwarmMissiles(dt);
+    this._updateMissileTrails(dt);
     this._updateArcadePowerups(dt);
     this.arcade.update(dt);
 
@@ -2995,7 +3005,7 @@ export class AC130Simulator {
     }
 
     const wpn = WEAPONS[this.weaponIdx];
-    const dangerRadius = wpn.isNuke ? wpn.radius * 0.38 + 8 : wpn.radius + 7;
+    const dangerRadius = wpn.isNuke ? wpn.radius * 0.38 + 8 : (wpn.isSwarm ? 10 : wpn.radius + 7);
     let dangerClose = false;
     for (const f of aliveFriendlies) {
       if (Math.hypot(f.pos.x - this.aimTarget.x, f.pos.z - this.aimTarget.z) < dangerRadius) {
@@ -3514,7 +3524,7 @@ export class AC130Simulator {
     }
 
     // Full 3D rigid-body launch / flip impulse (works on kill AND on already-destroyed wrecks!)
-    const power = (wpn.id === 3 ? 38.0 : (wpn.id === 0 ? 22.0 : (wpn.id === 1 ? 11.5 : 4.2))) * falloff / v.mass;
+    const power = (wpn.id === 3 ? 38.0 : (wpn.id === 0 ? 22.0 : (wpn.id === 4 ? 14.0 : (wpn.id === 1 ? 11.5 : 4.2)))) * falloff / v.mass;
     v.physSleeping = false;
     this.navDirty = true;
     v.vel.x += awayX * power * (0.75 + Math.random() * 0.4);
@@ -4410,14 +4420,17 @@ export class AC130Simulator {
       p.pz -= vz * dtRef;
     }
 
-    if (isPostDeath && maxUpSpeed > 7.5 && !r.wasLaunched) {
+    const f = r.flight;
+    const isEligible = !f || !f.spent;
+
+    if (isPostDeath && isEligible && maxUpSpeed > 7.5 && !r.wasLaunched) {
       r.wasLaunched = true;
       this.arcade.awardBonus(unit.pos, 'CORPSE LAUNCH!', 50, 1);
     }
 
-    // Start or chain Air Combo ballistic arc tracker on launched corpses in Arcade Mode
-    if (isPostDeath && this.arcade && this.arcade.enabled && maxUpSpeed > 4.2 && r.flight) {
-      const f = r.flight;
+    // Start or chain Air Combo ballistic arc tracker — each corpse is eligible only ONCE,
+    // and once it touches the ground no more air combos or corpse launch bonuses can trigger.
+    if (isPostDeath && isEligible && this.arcade && this.arcade.enabled && maxUpSpeed > 4.2 && f) {
       const p0 = particles[0];
       if (f.active && !f.committing) {
         if (!f.touchedGround) {
@@ -4426,13 +4439,8 @@ export class AC130Simulator {
           f.bestAirCombo = Math.max(f.bestAirCombo || 1, f.airCombo);
           f.mult = Math.max(f.mult, this.arcade.getMultiplier());
           this.arcade.announceAirCombo(f.airCombo, f.arcDist);
-        } else {
-          // Re-launched after hitting the ground -> reset current mid-air chain while preserving bestAirCombo & arcDist
-          f.airCombo = 1;
-          f.touchedGround = false;
-          f.airborneReached = false;
         }
-      } else {
+      } else if (!f.spent) {
         f.active = true;
         f.committing = false;
         f.commitTimer = 0;
@@ -4781,11 +4789,18 @@ export class AC130Simulator {
         f.lastZ = p0.z;
         const alt = Math.max(0, p0.y - this._getGroundHeight(p0.x, p0.z));
         if (alt > f.peakAlt) f.peakAlt = alt;
-        if (alt > 0.75) f.airborneReached = true;
-        else if (f.airborneReached && alt <= 0.38) f.touchedGround = true;
+        if (alt > 0.75) {
+          f.airborneReached = true;
+        } else if (f.airborneReached && alt <= 0.38) {
+          // Body hit the ground -> lock out any further air juggles or corpse launches on this body
+          f.touchedGround = true;
+          f.spent = true;
+          r.wasLaunched = true;
+        }
 
         if (r.sleeping) {
-          r.wasLaunched = false;
+          f.spent = true;
+          r.wasLaunched = true;
           const comboToScore = Math.max(f.bestAirCombo || 1, f.airCombo || 1);
           if (this.arcade && this.arcade.enabled && f.arcDist >= 1.5) {
             const pts = this.arcade.commitLaunchArc(unit.pos, f.arcDist, comboToScore, f.mult);
@@ -4798,8 +4813,6 @@ export class AC130Simulator {
             f.active = false;
           }
         }
-      } else if (r.sleeping) {
-        r.wasLaunched = false;
       }
     }
 
@@ -4954,6 +4967,21 @@ export class AC130Simulator {
       bolt2.rotation.z = -0.35;
       bolt2.position.set(0.25, -0.35, 0);
       emblem.add(bolt2);
+    } else if (type === 'swarm') {
+      // Cluster of 3 fanned-out mini-missiles silhouette
+      for (const ang of [-0.55, 0, 0.55]) {
+        const pod = new THREE.Group();
+        pod.rotation.z = ang;
+        pod.position.x = -ang * 0.9;
+        const tube = new THREE.Mesh(this.assets.geo.cyl8, emblemMat);
+        tube.scale.set(0.36, 1.55, 0.36);
+        pod.add(tube);
+        const tip = new THREE.Mesh(this.assets.geo.cone8, emblemMat);
+        tip.scale.set(0.38, 0.62, 0.38);
+        tip.position.y = 1.02;
+        pod.add(tip);
+        emblem.add(pod);
+      }
     } else {
       // Tactical Nuke warhead + orbital ring silhouette
       const body = new THREE.Mesh(this.assets.geo.cyl8, emblemMat);
@@ -5020,14 +5048,18 @@ export class AC130Simulator {
   _spawnArcadePowerup(forceType = null) {
     if (!this.arcade.enabled) return null;
 
-    // Weighted random selection; gently favor Nuke if player has 0 banked, reduce if already at 3/3
+    // Weighted random selection across 4 power-ups: Deadeye, Overdrive, Nuke, Missile Swarm
     let type = forceType;
     if (!type) {
-      const nukeWeight = this.arcade.nukes >= this.arcade.maxNukes ? 0.12 : (this.arcade.nukes === 0 ? 0.34 : 0.26);
-      const spreadWeight = 0.37;
-      const roll = Math.random() * (nukeWeight + spreadWeight + 0.37);
+      const nukeWeight = this.arcade.nukes >= this.arcade.maxNukes ? 0.10 : (this.arcade.nukes === 0 ? 0.28 : 0.22);
+      const swarmWeight = this.arcade.swarms >= this.arcade.maxSwarms ? 0.10 : (this.arcade.swarms === 0 ? 0.30 : 0.24);
+      const spreadWeight = 0.26;
+      const overWeight = 0.24;
+      const total = nukeWeight + swarmWeight + spreadWeight + overWeight;
+      const roll = Math.random() * total;
       if (roll < nukeWeight) type = 'nuke';
-      else if (roll < nukeWeight + spreadWeight) type = 'zeroSpread';
+      else if (roll < nukeWeight + swarmWeight) type = 'swarm';
+      else if (roll < nukeWeight + swarmWeight + spreadWeight) type = 'zeroSpread';
       else type = 'noCooldown';
     }
 
@@ -5062,6 +5094,7 @@ export class AC130Simulator {
     const meta =
       type === 'zeroSpread' ? { label: '◎ 0° SPREAD', color: '#67e8f9' } :
       type === 'noCooldown' ? { label: '⚡ OVERDRIVE', color: '#fde047' } :
+      type === 'swarm' ? { label: '✦ +1 SWARM', color: '#c084fc' } :
       { label: '☢ +1 NUKE', color: '#fb923c' };
 
     const pu = {
@@ -5130,7 +5163,7 @@ export class AC130Simulator {
   _updateArcadePowerups(dt) {
     if (!this.arcade.enabled) {
       if (this.powerups.length > 0) this._clearArcadePowerups();
-      if (this.weaponIdx === 3) this._selectWeapon(0);
+      if (this.weaponIdx >= 3) this._selectWeapon(0, true);
       return;
     }
 
@@ -5178,6 +5211,463 @@ export class AC130Simulator {
     }
   }
 
+  /* -------------------------------------------------------------------
+     ITANO CIRCUS / MISSILE SWARM & TRANSPARENT FADING SMOKE TRAILS
+     ------------------------------------------------------------------- */
+  _ensureTrailMaterial() {
+    if (this._trailMat) return this._trailMat;
+    this._trailMat = new THREE.ShaderMaterial({
+      vertexShader: `
+        attribute float aAlpha;
+        attribute float aHeat;
+        varying float vAlpha;
+        varying float vHeat;
+        void main() {
+          vAlpha = aAlpha;
+          vHeat = aHeat;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying float vAlpha;
+        varying float vHeat;
+        void main() {
+          gl_FragColor = vec4(vec3(vHeat), vAlpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    return this._trailMat;
+  }
+
+  _createMissileTrail(maxLife = 1.65, startWidth = 0.24, endWidth = 0.92, maxPoints = 68) {
+    const geo = new THREE.BufferGeometry();
+    const maxVerts = maxPoints * 2;
+    const positions = new Float32Array(maxVerts * 3);
+    const alphas = new Float32Array(maxVerts);
+    const heats = new Float32Array(maxVerts);
+    const indices = new Uint16Array((maxPoints - 1) * 6);
+    for (let i = 0; i < maxPoints - 1; i++) {
+      const v0 = i * 2;
+      const idx = i * 6;
+      indices[idx] = v0;
+      indices[idx + 1] = v0 + 1;
+      indices[idx + 2] = v0 + 2;
+      indices[idx + 3] = v0 + 1;
+      indices[idx + 4] = v0 + 3;
+      indices[idx + 5] = v0 + 2;
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
+    geo.setAttribute('aHeat', new THREE.BufferAttribute(heats, 1));
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+    geo.setDrawRange(0, 0);
+
+    const mesh = new THREE.Mesh(geo, this._ensureTrailMaterial());
+    mesh.frustumCulled = false;
+    this.fxGroup.add(mesh);
+
+    const trail = {
+      mesh,
+      geo,
+      positions,
+      alphas,
+      heats,
+      maxPoints,
+      maxLife,
+      startWidth,
+      endWidth,
+      points: [],
+      detached: false
+    };
+    this.missileTrails.push(trail);
+    return trail;
+  }
+
+  _pushTrailPoint(trail, x, y, z) {
+    if (!trail || trail.detached) return;
+    const pts = trail.points;
+    if (pts.length > 0) {
+      const last = pts[pts.length - 1];
+      const dSq = (x - last.x) * (x - last.x) + (y - last.y) * (y - last.y) + (z - last.z) * (z - last.z);
+      if (dSq < 0.65 * 0.65) return;
+    }
+    pts.push({ x, y, z, life: trail.maxLife });
+    if (pts.length > trail.maxPoints) {
+      pts.shift();
+    }
+  }
+
+  _updateMissileTrails(dt) {
+    if (this.missileTrails.length === 0) return;
+    const camPos = this.camera ? this.camera.position : new THREE.Vector3(0, 145, 110);
+    const tangent = new THREE.Vector3();
+    const toCam = new THREE.Vector3();
+    const side = new THREE.Vector3();
+
+    for (let i = this.missileTrails.length - 1; i >= 0; i--) {
+      const tr = this.missileTrails[i];
+      const pts = tr.points;
+
+      // Age every sample; oldest points at the BACK of the trail expire & disappear first!
+      for (let p = 0; p < pts.length; p++) {
+        pts[p].life -= dt;
+      }
+      while (pts.length > 0 && pts[0].life <= 0) {
+        pts.shift();
+      }
+
+      if (tr.detached && pts.length < 2) {
+        this.fxGroup.remove(tr.mesh);
+        if (tr.geo && tr.geo.dispose) tr.geo.dispose();
+        this.missileTrails.splice(i, 1);
+        continue;
+      }
+
+      const n = pts.length;
+      if (n < 2) {
+        tr.geo.setDrawRange(0, 0);
+        continue;
+      }
+
+      const posArr = tr.positions;
+      const alphaArr = tr.alphas;
+      const heatArr = tr.heats;
+
+      for (let k = 0; k < n; k++) {
+        const cur = pts[k];
+        const prev = pts[Math.max(0, k - 1)];
+        const next = pts[Math.min(n - 1, k + 1)];
+        tangent.set(next.x - prev.x, next.y - prev.y, next.z - prev.z);
+        if (tangent.lengthSq() < 1e-6) tangent.set(0, 1, 0);
+        else tangent.normalize();
+
+        toCam.set(camPos.x - cur.x, camPos.y - cur.y, camPos.z - cur.z);
+        side.crossVectors(tangent, toCam);
+        if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+        else side.normalize();
+
+        // Back of the trail (low lifePct) fades smoothly to 0 while billowing wider
+        const lifePct = THREE.MathUtils.clamp(cur.life / tr.maxLife, 0, 1);
+        const tailTaper = k === 0 ? 0 : (k === 1 ? 0.55 : 1.0);
+        const alpha = Math.pow(lifePct, 1.35) * 0.54 * tailTaper;
+        const heat = THREE.MathUtils.lerp(0.54, 0.96, Math.pow(lifePct, 0.7));
+        const halfW = THREE.MathUtils.lerp(tr.endWidth, tr.startWidth, lifePct) * 0.5;
+
+        const v0 = k * 2;
+        const v1 = v0 + 1;
+        posArr[v0 * 3]     = cur.x - side.x * halfW;
+        posArr[v0 * 3 + 1] = cur.y - side.y * halfW;
+        posArr[v0 * 3 + 2] = cur.z - side.z * halfW;
+        posArr[v1 * 3]     = cur.x + side.x * halfW;
+        posArr[v1 * 3 + 1] = cur.y + side.y * halfW;
+        posArr[v1 * 3 + 2] = cur.z + side.z * halfW;
+
+        alphaArr[v0] = alpha;
+        alphaArr[v1] = alpha;
+        heatArr[v0] = heat;
+        heatArr[v1] = heat;
+      }
+
+      tr.geo.attributes.position.needsUpdate = true;
+      tr.geo.attributes.aAlpha.needsUpdate = true;
+      tr.geo.attributes.aHeat.needsUpdate = true;
+      tr.geo.setDrawRange(0, (n - 1) * 6);
+    }
+  }
+
+  _getSwarmLockTargets(centerX, centerZ, maxCount = 10, maxRange = 175) {
+    const candidates = [];
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (!v.alive) continue;
+      const d = Math.hypot(v.pos.x - centerX, v.pos.z - centerZ);
+      if (d > maxRange) continue;
+      candidates.push({ kind: 'vehicle', ref: v, dist: d, priority: d * 0.45 });
+    }
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.alive || (e.fadeAlpha !== undefined && e.fadeAlpha < 0.25)) continue;
+      const d = Math.hypot(e.pos.x - centerX, e.pos.z - centerZ);
+      if (d > maxRange) continue;
+      const rpgBonus = e.role === 'rpg' ? 0.78 : 1.0;
+      candidates.push({ kind: 'enemy', ref: e, dist: d, priority: d * rpgBonus });
+    }
+    candidates.sort((a, b) => a.priority - b.priority);
+    return candidates.slice(0, maxCount);
+  }
+
+  _createSwarmMissileMesh(isCarrier = false) {
+    const g = new THREE.Group();
+    const bodyMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const body = new THREE.Mesh(this.assets.geo.cyl8, bodyMat);
+    body.rotation.x = Math.PI / 2;
+    body.scale.set(isCarrier ? 0.55 : 0.24, isCarrier ? 3.8 : 1.75, isCarrier ? 0.55 : 0.24);
+    g.add(body);
+
+    const glowMat = new THREE.SpriteMaterial({
+      map: this.assets.glowTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const flare = new THREE.Sprite(glowMat);
+    flare.position.set(0, 0, isCarrier ? -2.0 : -1.0);
+    flare.scale.set(isCarrier ? 4.8 : 2.8, isCarrier ? 4.8 : 2.8, 1);
+    g.add(flare);
+    return g;
+  }
+
+  _launchSwarmCarrier(origin, aimDir, aimTargetSnap) {
+    const wpn = WEAPONS[4];
+    const mesh = this._createSwarmMissileMesh(true);
+    mesh.position.copy(origin);
+    mesh.lookAt(origin.clone().add(aimDir));
+    this.fxGroup.add(mesh);
+
+    const trail = this._createMissileTrail(1.45, 0.45, 1.4, 52);
+    this._pushTrailPoint(trail, origin.x, origin.y, origin.z);
+
+    this.swarmMissiles.push({
+      stage: 'CARRIER',
+      weapon: wpn,
+      pos: origin.clone(),
+      vel: aimDir.clone().multiplyScalar(wpn.speed),
+      aimSnap: aimTargetSnap.clone(),
+      age: 0,
+      burstAge: 0.42,
+      mesh,
+      trail
+    });
+  }
+
+  _burstSwarmCarrier(carrier) {
+    const pos = carrier.pos.clone();
+    const aimSnap = carrier.aimSnap;
+    const wpn = carrier.weapon;
+
+    if (carrier.trail) carrier.trail.detached = true;
+    this.fxGroup.remove(carrier.mesh);
+
+    if (typeof this.audio.playSwarmBurst === 'function') {
+      this.audio.playSwarmBurst();
+    }
+
+    // Airburst ejection flash + ring so the split looks dramatic through FLIR!
+    const flash = new THREE.Mesh(
+      this.assets.geo.sphere12,
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95 })
+    );
+    flash.position.copy(pos);
+    flash.scale.setScalar(3.5);
+    this.fxGroup.add(flash);
+    this.effects.push({
+      type: 'flash',
+      mesh: flash,
+      startScale: 3.5,
+      endScale: 16.0,
+      life: 0.28,
+      maxLife: 0.28
+    });
+    this._spawnSmokePuff(pos.x, pos.y, pos.z, 7.5, 2.8);
+
+    // Acquire targets across the battlefield: spread 10 missiles across living vehicles & hostiles
+    const subCount = 10;
+    const locks = this._getSwarmLockTargets(aimSnap.x, aimSnap.z, subCount, 180);
+
+    // Build orthonormal basis around carrier velocity so the 10 pods splay out in a wild 360° anime starburst
+    const fwd = carrier.vel.clone().normalize();
+    const worldUp = Math.abs(fwd.y) > 0.92 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    const right = new THREE.Vector3().crossVectors(fwd, worldUp).normalize();
+    const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
+
+    for (let i = 0; i < subCount; i++) {
+      // Assign distinct target first; if fewer than 10 targets exist, double up on high-priority vehicles/enemies
+      let targetObj = null;
+      let fallbackPoint = null;
+      if (locks.length > 0) {
+        const chosen = locks[i % locks.length];
+        targetObj = chosen.ref;
+      } else {
+        const fa = (i / subCount) * Math.PI * 2;
+        const fr = 6 + Math.random() * 20;
+        const fx = aimSnap.x + Math.cos(fa) * fr;
+        const fz = aimSnap.z + Math.sin(fa) * fr;
+        fallbackPoint = new THREE.Vector3(fx, this._getGroundHeight(fx, fz), fz);
+      }
+
+      // Silly mecha-anime radial starburst: huge outward splay + upward/sideways loft!
+      const radialAng = (i / subCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.38;
+      const radialDir = new THREE.Vector3()
+        .addScaledVector(right, Math.cos(radialAng))
+        .addScaledVector(up, Math.sin(radialAng))
+        .normalize();
+
+      // Launch direction leans heavily outward (72-88% radial, slight upward kick!) so the trails bloom wide
+      const splayWeight = 1.25 + Math.random() * 0.65;
+      const initDir = new THREE.Vector3()
+        .addScaledVector(fwd, 0.35 + Math.random() * 0.25)
+        .addScaledVector(radialDir, splayWeight);
+      initDir.y += 0.32 + Math.random() * 0.38; // Dramatic upward arc before diving in!
+      initDir.normalize();
+
+      const initSpeed = 62 + Math.random() * 18;
+      const mesh = this._createSwarmMissileMesh(false);
+      mesh.position.copy(pos);
+      mesh.lookAt(pos.clone().add(initDir));
+      this.fxGroup.add(mesh);
+
+      const trail = this._createMissileTrail(1.85, 0.24, 0.92, 68);
+      this._pushTrailPoint(trail, pos.x, pos.y, pos.z);
+
+      this.swarmMissiles.push({
+        stage: 'SUBMISSILE',
+        weapon: wpn,
+        pos: pos.clone(),
+        vel: initDir.multiplyScalar(initSpeed),
+        speed: initSpeed,
+        maxSpeed: 102 + Math.random() * 20,
+        target: targetObj,
+        fallbackPoint,
+        aimSnap: aimSnap.clone(),
+        age: 0,
+        maxAge: 5.5,
+        bloomDur: 0.44 + Math.random() * 0.34, // Wild spread duration before hard homing kicks in
+        weaveAxis: radialDir.clone(),
+        weavePhase: Math.random() * Math.PI * 2,
+        weaveFreq: 7.0 + Math.random() * 3.8,
+        weaveAmp: 1.5 + Math.random() * 1.1,
+        mesh,
+        trail
+      });
+    }
+  }
+
+  _updateSwarmMissiles(dt) {
+    if (this.swarmMissiles.length === 0) return;
+
+    const dir = new THREE.Vector3();
+    const toTarget = new THREE.Vector3();
+    const steerAxis = new THREE.Vector3();
+    const lookPt = new THREE.Vector3();
+
+    for (let i = this.swarmMissiles.length - 1; i >= 0; i--) {
+      const m = this.swarmMissiles[i];
+      m.age += dt;
+
+      if (m.stage === 'CARRIER') {
+        m.pos.addScaledVector(m.vel, dt);
+        m.mesh.position.copy(m.pos);
+        this._pushTrailPoint(m.trail, m.pos.x, m.pos.y, m.pos.z);
+
+        const gy = this._getGroundHeight(m.pos.x, m.pos.z);
+        const altAboveGround = m.pos.y - gy;
+        const distAim = m.pos.distanceTo(m.aimSnap);
+        if (m.age >= m.burstAge || altAboveGround <= 52 || distAim <= 68) {
+          this.swarmMissiles.splice(i, 1);
+          this._burstSwarmCarrier(m);
+        }
+        continue;
+      }
+
+      // Stage 2: Homing Itano Circus micro-missile
+      // Re-acquire a new living hostile mid-flight if assigned target died!
+      if (m.target && !m.target.alive) {
+        const fresh = this._getSwarmLockTargets(m.pos.x, m.pos.z, 1, 165);
+        if (fresh.length > 0) {
+          m.target = fresh[0].ref;
+        } else {
+          m.target = null;
+          if (!m.fallbackPoint) {
+            m.fallbackPoint = new THREE.Vector3(m.aimSnap.x, this._getGroundHeight(m.aimSnap.x, m.aimSnap.z), m.aimSnap.z);
+          }
+        }
+      }
+
+      const targetPos = m.target
+        ? lookPt.set(m.target.pos.x, m.target.pos.y + (m.target.halfL ? 1.5 : 1.0), m.target.pos.z)
+        : (m.fallbackPoint || m.aimSnap);
+
+      dir.copy(m.vel);
+      const curSpd = dir.length() || 1;
+      dir.divideScalar(curSpd);
+
+      toTarget.copy(targetPos).sub(m.pos);
+      const distToTarget = toTarget.length();
+      if (distToTarget > 0.01) toTarget.divideScalar(distToTarget);
+
+      if (m.age < m.bloomDur) {
+        // Phase A: Wild mecha-anime splay & corkscrew weave across the sky!
+        const tNorm = m.age / m.bloomDur;
+        const wobble = Math.sin(m.age * m.weaveFreq + m.weavePhase) * m.weaveAmp;
+        const wobble2 = Math.cos(m.age * m.weaveFreq * 0.8 + m.weavePhase) * m.weaveAmp * 0.65;
+        steerAxis.crossVectors(dir, m.weaveAxis);
+        if (steerAxis.lengthSq() < 1e-5) steerAxis.set(0, 1, 0);
+        else steerAxis.normalize();
+
+        dir.addScaledVector(m.weaveAxis, wobble * dt * 1.45);
+        dir.addScaledVector(steerAxis, wobble2 * dt * 1.45);
+        // Gentle early homing pull near end of bloom phase so transition is a gorgeous sweeping S-curve
+        if (tNorm > 0.55) {
+          dir.lerp(toTarget, (tNorm - 0.55) * dt * 2.8);
+        }
+        dir.normalize();
+        m.speed = THREE.MathUtils.lerp(curSpd, m.maxSpeed * 0.78, Math.min(1, dt * 2.5));
+      } else {
+        // Phase B: High-G aggressive curving homing dive directly into target!
+        const postBloom = m.age - m.bloomDur;
+        const weaveFade = Math.exp(-postBloom * 3.6);
+        const turnRate = distToTarget < 28 ? 16.0 : (distToTarget < 60 ? 10.5 : 7.2);
+
+        if (weaveFade > 0.04) {
+          const w = Math.sin(m.age * m.weaveFreq + m.weavePhase) * m.weaveAmp * weaveFade;
+          dir.addScaledVector(m.weaveAxis, w * dt * 0.9);
+        }
+        dir.lerp(toTarget, Math.min(1, dt * turnRate));
+        dir.normalize();
+        m.speed = THREE.MathUtils.lerp(curSpd, m.maxSpeed, Math.min(1, dt * 4.5));
+      }
+
+      m.vel.copy(dir).multiplyScalar(m.speed);
+      m.pos.addScaledVector(m.vel, dt);
+      m.mesh.position.copy(m.pos);
+      m.mesh.lookAt(m.pos.x + dir.x * 5, m.pos.y + dir.y * 5, m.pos.z + dir.z * 5);
+      this._pushTrailPoint(m.trail, m.pos.x, m.pos.y, m.pos.z);
+
+      // Check impact: locked target proximity, terrain, building, or timeout
+      const gy = this._getGroundHeight(m.pos.x, m.pos.z);
+      let hitBuilding = false;
+      if (m.age > m.bloomDur * 0.7) {
+        for (let bIdx = 0; bIdx < this.buildings.length; bIdx++) {
+          const b = this.buildings[bIdx];
+          if (b.destroyed) continue;
+          const bdx = m.pos.x - b.x;
+          const bdz = m.pos.z - b.z;
+          if (bdx * bdx + bdz * bdz <= b.radius * b.radius) {
+            const bTop = getTerrainHeight(b.x, b.z) + b.height;
+            if (m.pos.y <= bTop && this._isBlockedByBuilding(m.pos.x, m.pos.z, 0.2)) {
+              hitBuilding = true;
+              break;
+            }
+          }
+        }
+      }
+
+      const hitTarget = m.age > 0.28 && distToTarget < 3.4;
+      if (hitTarget || hitBuilding || m.pos.y <= gy || m.age >= m.maxAge) {
+        if (!hitTarget && !hitBuilding) m.pos.y = Math.max(gy, m.pos.y);
+        if (m.trail) m.trail.detached = true;
+        this.fxGroup.remove(m.mesh);
+        this.swarmMissiles.splice(i, 1);
+        this._triggerExplosion(m.pos, m.weapon);
+      }
+    }
+  }
+
   _fireWeapon() {
     const wpn = WEAPONS[this.weaponIdx];
     if (this.weaponCooldowns[this.weaponIdx] > 0) return;
@@ -5187,10 +5677,16 @@ export class AC130Simulator {
 
     if (wpn.isNuke) {
       if (!this.arcade.hasNuke()) {
-        this._selectWeapon(0);
+        this._selectWeapon(0, true);
         return;
       }
       this.arcade.consumeNuke();
+    } else if (wpn.isSwarm) {
+      if (!this.arcade.hasSwarm()) {
+        this._selectWeapon(0, true);
+        return;
+      }
+      this.arcade.consumeSwarm();
     }
 
     this.weaponCooldowns[this.weaponIdx] = overdrive ? wpn.overdriveCooldown : wpn.cooldown;
@@ -5200,6 +5696,15 @@ export class AC130Simulator {
 
     const origin = this.camera.position.clone().add(new THREE.Vector3(0, -3.5, 0));
     const aimDir = this.aimTarget.clone().sub(origin).normalize();
+
+    if (wpn.isSwarm) {
+      this._launchSwarmCarrier(origin, aimDir, this.aimTarget);
+      this._addRadio('SPECTRE 1-1', `Swarm pod away — 10 micro-missiles tracking! (${this.arcade.swarms}/${this.arcade.maxSwarms} remaining).`);
+      if (this.arcade.swarms <= 0) {
+        this._selectWeapon(0, true);
+      }
+      return;
+    }
 
     const effSpread = this.arcade.hasZeroSpread() ? 0 : wpn.spread;
     if (effSpread > 0) {
@@ -5229,7 +5734,7 @@ export class AC130Simulator {
     if (wpn.isNuke) {
       this._addRadio('SPECTRE 1-1', `B61 away! Impact imminent (${this.arcade.nukes}/${this.arcade.maxNukes} remaining).`);
       if (this.arcade.nukes <= 0) {
-        this._selectWeapon(0);
+        this._selectWeapon(0, true);
       }
     }
   }
@@ -5629,9 +6134,10 @@ export class AC130Simulator {
     for (const v of this.vehicles) {
       const d = Math.hypot(v.pos.x - pos.x, v.pos.z - pos.z);
       if (!v.alive) {
-        // Post-death vehicle wreck physics: subsequent blasts flip & toss dead trucks!
+        // Post-death vehicle wreck physics: subsequent blasts flip & toss dead trucks (bonus awarded once per wreck!)
         const launched = this._applyBlastToVehicle(v, pos, wpn, false);
-        if (launched) {
+        if (launched && !v.wreckLaunchAwarded) {
+          v.wreckLaunchAwarded = true;
           this.arcade.awardBonus(v.pos, 'WRECK LAUNCH!', 75, 1);
         }
         continue;
@@ -5651,7 +6157,7 @@ export class AC130Simulator {
     }
 
     let hitFriendly = false;
-    const friendlyLethalR = wpn.isNuke ? wpn.radius * 0.35 : wpn.radius * 0.85;
+    const friendlyLethalR = wpn.isNuke ? wpn.radius * 0.35 : (wpn.isSwarm ? wpn.radius * 0.55 : wpn.radius * 0.85);
     for (const f of this.friendlies) {
       if (f.boarded) continue;
       const d = Math.hypot(f.pos.x - pos.x, f.pos.z - pos.z);
@@ -5802,7 +6308,7 @@ export class AC130Simulator {
         const segLenSq = segX * segX + segY * segY + segZ * segZ;
         for (let k = 0; k < this.enemies.length; k++) {
           const e = this.enemies[k];
-          if (e.alive || !e.ragdoll || !e.ragdoll.flight || !e.ragdoll.flight.active || e.ragdoll.flight.committing) continue;
+          if (e.alive || !e.ragdoll || !e.ragdoll.flight || !e.ragdoll.flight.active || e.ragdoll.flight.committing || e.ragdoll.flight.spent || e.ragdoll.flight.touchedGround) continue;
           const alt = e.pos.y - this._getGroundHeight(e.pos.x, e.pos.z);
           if (alt < 0.75) continue;
           let t = 0;
@@ -5961,6 +6467,8 @@ export class AC130Simulator {
 
     if (this.weaponIdx === 3) {
       statusLine.textContent = `${wpn.name} — ${this.arcade.nukes}/${this.arcade.maxNukes} ARMED${cd > 0.15 ? ` (${cd.toFixed(1)}s)` : ''}${modSuffix}`;
+    } else if (this.weaponIdx === 4) {
+      statusLine.textContent = `${wpn.name} — ${this.arcade.swarms}/${this.arcade.maxSwarms} ARMED${cd > 0.15 ? ` (${cd.toFixed(1)}s)` : ''}${modSuffix}`;
     } else if (this.weaponIdx === 2 && this.gatlingOverheated && !this.arcade.hasNoCooldown()) {
       statusLine.textContent = `${wpn.name} — OVERHEATED (${Math.round(this.gatlingHeat * 100)}%)${modSuffix}`;
     } else if (cd > 0.15 && !this.arcade.hasNoCooldown()) {
@@ -6124,6 +6632,49 @@ export class AC130Simulator {
       ctx.font = 'bold 11px "Share Tech Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillText(`☢ B61 ARMED [${this.arcade.nukes}/${this.arcade.maxNukes}]`, cx, cy + 104);
+      ctx.restore();
+    } else if (this.weaponIdx === 4) {
+      // AGM-176 Missile Swarm multi-target lock-on reticle!
+      ctx.save();
+      const sCol = this.isBlackHot ? 'rgba(88,28,135,0.92)' : 'rgba(192,132,252,0.95)';
+      ctx.strokeStyle = sCol;
+      ctx.fillStyle = sCol;
+      ctx.lineWidth = 1.8;
+
+      // Outer tracking ring + corner arcs
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.moveTo(cx - 88, cy); ctx.lineTo(cx - 20, cy);
+      ctx.moveTo(cx + 20, cy); ctx.lineTo(cx + 88, cy);
+      ctx.moveTo(cx, cy - 82); ctx.lineTo(cx, cy - 20);
+      ctx.moveTo(cx, cy + 20); ctx.lineTo(cx, cy + 82);
+      ctx.stroke();
+
+      // Project live multi-target lock brackets over up to 10 hostiles & hostile vehicles!
+      const locks = this._getSwarmLockTargets(this.aimTarget.x, this.aimTarget.z, 10, 180);
+      for (let li = 0; li < locks.length; li++) {
+        const ref = locks[li].ref;
+        const lp = new THREE.Vector3(ref.pos.x, ref.pos.y + 1.6, ref.pos.z).project(this.camera);
+        if (lp.z >= 1) continue;
+        const lx = (lp.x * 0.5 + 0.5) * w;
+        const ly = (-lp.y * 0.5 + 0.5) * h;
+        const box = locks[li].kind === 'vehicle' ? 14 : 9;
+        ctx.strokeStyle = sCol;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(lx - box, ly - box, box * 2, box * 2);
+        ctx.font = 'bold 9px "Share Tech Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`L${String(li + 1).padStart(2, '0')}`, lx, ly - box - 3);
+      }
+
+      ctx.font = 'bold 11px "Share Tech Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`✦ SWARM POD [${this.arcade.swarms}/${this.arcade.maxSwarms}] • ${locks.length} LOCKS`, cx, cy + 82);
       ctx.restore();
     } else {
       ctx.beginPath();
@@ -6915,22 +7466,45 @@ export class AC130Simulator {
     }
   }
 
+  _getSelectableWeaponSlots() {
+    const slots = [0, 1, 2];
+    if (this.arcade.hasNuke()) slots.push(3);
+    if (this.arcade.hasSwarm()) slots.push(4);
+    return slots;
+  }
+
+  _cycleWeapon(delta) {
+    const slots = this._getSelectableWeaponSlots();
+    const curPos = slots.indexOf(this.weaponIdx);
+    const nextPos = curPos === -1
+      ? 0
+      : (((curPos + delta) % slots.length) + slots.length) % slots.length;
+    this._selectWeapon(slots[nextPos], true);
+  }
+
   _selectWeapon(idx, explicit = false) {
-    const canNuke = this.arcade.hasNuke();
     if (explicit && idx === 3) {
       if (!this.arcade.enabled) return;
-      if (!canNuke) {
+      if (!this.arcade.hasNuke()) {
         this.audio.playRelayClick();
         this._addRadio('FIRE CONTROL', 'Station 4 empty — shoot a ☢ +1 NUKE drop to arm!');
         return;
       }
       this.weaponIdx = 3;
+    } else if (explicit && idx === 4) {
+      if (!this.arcade.enabled) return;
+      if (!this.arcade.hasSwarm()) {
+        this.audio.playRelayClick();
+        this._addRadio('FIRE CONTROL', 'Station 5 empty — shoot a ✦ +1 SWARM drop to arm!');
+        return;
+      }
+      this.weaponIdx = 4;
     } else {
-      const count = canNuke ? 4 : 3;
-      this.weaponIdx = ((idx % count) + count) % count;
+      const slots = this._getSelectableWeaponSlots();
+      this.weaponIdx = slots.includes(idx) ? idx : 0;
     }
     this.audio.playRelayClick();
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       const b = document.getElementById(`btn-wpn-${i}`);
       if (b) b.classList.toggle('active', i === this.weaponIdx);
     }
@@ -6954,7 +7528,7 @@ export class AC130Simulator {
       }
     } else {
       this._clearArcadePowerups();
-      if (this.weaponIdx === 3) this._selectWeapon(0);
+      if (this.weaponIdx >= 3) this._selectWeapon(0, true);
     }
   }
 
@@ -7000,8 +7574,10 @@ export class AC130Simulator {
         this._selectWeapon(2, true);
       } else if (e.code === 'Digit4') {
         this._selectWeapon(3, true);
+      } else if (e.code === 'Digit5') {
+        this._selectWeapon(4, true);
       } else if (e.code === 'KeyF') {
-        this._selectWeapon(this.weaponIdx + 1, false);
+        this._cycleWeapon(1);
       } else if (e.code === 'KeyE' && this.state === 'PLAYING') {
         this._setSquadWaypoint(this.aimTarget.x, this.aimTarget.z);
       } else if (e.code === 'KeyR' && this.state === 'PLAYING') {
@@ -7096,7 +7672,7 @@ export class AC130Simulator {
     this.viewport.addEventListener('wheel', (e) => {
       if (this.state === 'PLAYING') {
         e.preventDefault();
-        this._selectWeapon(this.weaponIdx + (e.deltaY > 0 ? 1 : -1));
+        this._cycleWeapon(e.deltaY > 0 ? 1 : -1);
       } else if (this.state === 'INSPECTOR') {
         e.preventDefault();
         this.inspDist = THREE.MathUtils.clamp(this.inspDist + e.deltaY * 0.012, 2.8, 38);
@@ -7254,7 +7830,7 @@ export class AC130Simulator {
       this._submitCurrentRunOnline();
     });
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       const btn = document.getElementById(`btn-wpn-${i}`);
       if (btn) btn.addEventListener('click', () => this._selectWeapon(i, true));
     }

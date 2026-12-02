@@ -24,6 +24,8 @@ export class ArcadeManager {
     this.noCooldownTimer = 0;
     this.nukes = 0;
     this.maxNukes = 3;
+    this.swarms = 0;
+    this.maxSwarms = 3;
     this._syncHUD();
   }
 
@@ -37,6 +39,10 @@ export class ArcadeManager {
 
   hasNuke() {
     return this.enabled && this.nukes > 0;
+  }
+
+  hasSwarm() {
+    return this.enabled && this.swarms > 0;
   }
 
   grantPowerup(type, worldPos) {
@@ -90,6 +96,26 @@ export class ArcadeManager {
         this.showCallout('NUKE BAY FULL [3/3]!', `BONUS OVERFLOW // +${pts} PTS`, 2, true);
         result.radio = 'Station 4 nuclear bay at maximum capacity (3/3).';
       }
+    } else if (type === 'swarm') {
+      if (this.swarms < this.maxSwarms) {
+        this.swarms++;
+        const pts = Math.round(175 * mult);
+        this.score += pts;
+        this.addPopup(worldPos, `✦ +1 SWARM [${this.swarms}/${this.maxSwarms}] +${pts}`, '#c084fc');
+        this.showCallout(
+          `+1 MISSILE SWARM! [${this.swarms}/${this.maxSwarms}]`,
+          `PRESS [5] TO ARM 10-POD HOMING SWARM // +${pts} PTS`,
+          3,
+          true
+        );
+        result.radio = `AGM-176 Swarm Pod armed on Station 5 (${this.swarms}/${this.maxSwarms} banked).`;
+      } else {
+        const pts = Math.round(400 * mult);
+        this.score += pts;
+        this.addPopup(worldPos, `✦ SWARM PODS FULL! +${pts}`, '#c084fc');
+        this.showCallout('SWARM PODS FULL [3/3]!', `BONUS OVERFLOW // +${pts} PTS`, 2, true);
+        result.radio = 'Station 5 swarm missile rack at maximum capacity (3/3).';
+      }
     }
 
     if (this.audio && typeof this.audio.playPowerupPickup === 'function') {
@@ -102,6 +128,13 @@ export class ArcadeManager {
   consumeNuke() {
     if (!this.enabled || this.nukes <= 0) return false;
     this.nukes--;
+    this._syncHUD();
+    return true;
+  }
+
+  consumeSwarm() {
+    if (!this.enabled || this.swarms <= 0) return false;
+    this.swarms--;
     this._syncHUD();
     return true;
   }
@@ -356,12 +389,25 @@ export class ArcadeManager {
       countNuke.textContent = `${this.nukes} / ${this.maxNukes}`;
     }
 
+    const countSwarm = document.getElementById('pu-count-swarm');
+    if (countSwarm) {
+      countSwarm.textContent = `${this.swarms} / ${this.maxSwarms}`;
+    }
+
     const btnNuke = document.getElementById('btn-wpn-3');
     if (btnNuke) {
       btnNuke.classList.toggle('hidden-ui', !this.enabled);
       btnNuke.textContent = `4: NUKE [${this.nukes}/${this.maxNukes}]`;
       btnNuke.classList.toggle('nuke-armed', this.nukes > 0);
       btnNuke.classList.toggle('nuke-empty', this.nukes <= 0);
+    }
+
+    const btnSwarm = document.getElementById('btn-wpn-4');
+    if (btnSwarm) {
+      btnSwarm.classList.toggle('hidden-ui', !this.enabled);
+      btnSwarm.textContent = `5: SWARM [${this.swarms}/${this.maxSwarms}]`;
+      btnSwarm.classList.toggle('swarm-armed', this.swarms > 0);
+      btnSwarm.classList.toggle('nuke-empty', this.swarms <= 0);
     }
   }
 
