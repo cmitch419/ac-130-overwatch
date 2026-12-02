@@ -100,6 +100,25 @@ export class AC130Simulator {
     this.powerupTimer = 3.5;
     this.heli = null;
 
+    // Restore any demolished buildings back to intact state on mission reset
+    let restoredAnyBuilding = false;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.rubbleMesh) {
+        this.envGroup.remove(b.rubbleMesh);
+        b.rubbleMesh = null;
+      }
+      if (b.destroyed) {
+        b.destroyed = false;
+        restoredAnyBuilding = true;
+      }
+      if (b.maxHp !== undefined) b.hp = b.maxHp;
+      if (b.mesh) b.mesh.visible = true;
+    }
+    if (restoredAnyBuilding && this.navGrid) {
+      this._buildNavGrid();
+    }
+
     this._initRendererAndScenes();
     this._buildActiveWorld();
     this._initInspectorScene();
@@ -462,8 +481,10 @@ export class AC130Simulator {
       g.add(hvac);
 
       this.envGroup.add(g);
+      const maxHp = Math.round(280 + w * d * 1.35);
       this.buildings.push({
         type: 'obb',
+        kind: 'building',
         x,
         z,
         hw: w * 0.5,
@@ -473,7 +494,12 @@ export class AC130Simulator {
         wCos: Math.cos(rotY),
         wSin: Math.sin(rotY),
         radius: Math.hypot(w * 0.5, d * 0.5),
-        height: h
+        height: h,
+        hp: maxHp,
+        maxHp,
+        destroyed: false,
+        mesh: g,
+        rubbleMesh: null
       });
     };
 
@@ -485,6 +511,7 @@ export class AC130Simulator {
       this.envGroup.add(m);
       this.buildings.push({
         type: 'obb',
+        kind: 'wall',
         x,
         z,
         hw: w * 0.5,
@@ -494,7 +521,12 @@ export class AC130Simulator {
         wCos: Math.cos(rotY),
         wSin: Math.sin(rotY),
         radius: Math.hypot(w * 0.5, d * 0.5),
-        height: h
+        height: h,
+        hp: 165,
+        maxHp: 165,
+        destroyed: false,
+        mesh: m,
+        rubbleMesh: null
       });
     };
 
@@ -604,11 +636,12 @@ export class AC130Simulator {
     g.add(top);
     this.envGroup.add(g);
 
-    // Register parked prop as a solid OBB obstacle so NPCs & vehicles collide and path around it
+    // Register parked prop as a solid destructible OBB obstacle so NPCs & vehicles collide and path around it
     const hw = 1.15;
     const hd = 2.3;
     this.buildings.push({
       type: 'obb',
+      kind: 'prop',
       x,
       z,
       hw,
@@ -618,7 +651,12 @@ export class AC130Simulator {
       wCos: Math.cos(rotY),
       wSin: Math.sin(rotY),
       radius: Math.hypot(hw, hd),
-      height: 2.0
+      height: 2.0,
+      hp: 120,
+      maxHp: 120,
+      destroyed: false,
+      mesh: g,
+      rubbleMesh: null
     });
   }
 
@@ -776,24 +814,33 @@ export class AC130Simulator {
         extrudeGeo.rotateX(-Math.PI / 2);
 
         const gy = getTerrainHeight(b.cx, b.cz);
+        const bGroup = new THREE.Group();
         const mesh = new THREE.Mesh(extrudeGeo, bldMats);
         mesh.position.set(b.cx, gy - skirt, b.cz);
-        this.envGroup.add(mesh);
+        bGroup.add(mesh);
 
         if (b.radius > 7.5) {
           const hvac = new THREE.Mesh(this.assets.geo.box, matHvacWarm);
           hvac.scale.set(2.2, 0.85, 1.8);
           hvac.position.set(b.cx, gy + b.height + 0.35, b.cz);
-          this.envGroup.add(hvac);
+          bGroup.add(hvac);
         }
+        this.envGroup.add(bGroup);
 
+        const maxHp = Math.round(250 + Math.min(280, b.radius * b.radius * 1.1));
         this.buildings.push({
           type: 'poly',
+          kind: 'building',
           x: b.cx,
           z: b.cz,
           poly: b.poly,
           radius: b.radius,
-          height: b.height
+          height: b.height,
+          hp: maxHp,
+          maxHp,
+          destroyed: false,
+          mesh: bGroup,
+          rubbleMesh: null
         });
       } catch (e) {
         // Skip malformed OSM polygons safely
@@ -952,6 +999,25 @@ export class AC130Simulator {
     this.powerups = [];
     this.powerupTimer = 3.5;
     this.heli = null;
+
+    // Restore any demolished buildings back to intact state on mission reset
+    let restoredAnyBuilding = false;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.rubbleMesh) {
+        this.envGroup.remove(b.rubbleMesh);
+        b.rubbleMesh = null;
+      }
+      if (b.destroyed) {
+        b.destroyed = false;
+        restoredAnyBuilding = true;
+      }
+      if (b.maxHp !== undefined) b.hp = b.maxHp;
+      if (b.mesh) b.mesh.visible = true;
+    }
+    if (restoredAnyBuilding && this.navGrid) {
+      this._buildNavGrid();
+    }
     this.manualWaypoint = null;
     this.navDirty = true;
     this.navRefreshTimer = 0;
@@ -1036,6 +1102,7 @@ export class AC130Simulator {
   _isBlockedByBuilding(x, z, pad = 1.2) {
     for (let i = 0; i < this.buildings.length; i++) {
       const b = this.buildings[i];
+      if (b.destroyed) continue;
       const dx = x - b.x;
       const dz = z - b.z;
       const maxR = b.radius + pad;
@@ -1066,6 +1133,7 @@ export class AC130Simulator {
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 0; i < this.buildings.length; i++) {
         const b = this.buildings[i];
+        if (b.destroyed) continue;
         const dx = pos.x - b.x;
         const dz = pos.z - b.z;
         const maxR = b.radius + entityRadius + 0.2;
@@ -3455,6 +3523,7 @@ export class AC130Simulator {
       d.age += dt;
       if (d.age >= d.maxAge) {
         this.fxGroup.remove(d.mesh);
+        if (d.mesh.material && d.mesh.material.dispose) d.mesh.material.dispose();
         this.debris.splice(i, 1);
         continue;
       }
@@ -3475,7 +3544,7 @@ export class AC130Simulator {
       d.mesh.rotation.y += d.angVel.y * dt;
       d.mesh.rotation.z += d.angVel.z * dt;
       const cool = THREE.MathUtils.clamp(d.age / d.maxAge, 0, 1);
-      const shade = THREE.MathUtils.lerp(0.95, 0.28, cool);
+      const shade = THREE.MathUtils.lerp(d.startShade || 0.95, 0.27, cool);
       d.mesh.material.color.setRGB(shade, shade, shade);
     }
   }
@@ -4261,14 +4330,19 @@ export class AC130Simulator {
       return;
     }
 
-    // Explosive shockwave: each joint gets a real 3D gradient impulse from its exact offset to the blast!
-    const scale = THREE.MathUtils.clamp(blastPower / 65, 0.42, 3.0);
-    const baseHoriz = (5.0 + Math.random() * 4.5) * scale;
-    const baseUp = (3.4 + Math.random() * 3.8) * scale + (isPostDeath ? 2.2 : 0.5);
+    // Explosive shockwave: Arcade Mode uses full dramatic launch; Realistic Mode tones launch to grounded distances
+    const isArcade = !!(this.arcade && this.arcade.enabled);
+    const scale = THREE.MathUtils.clamp(blastPower / 65, 0.42, isArcade ? 3.2 : 2.1);
+    const horizMult = isArcade ? 1.0 : 0.42;
+    const upMult = isArcade ? 1.0 : 0.34;
+    const spinMult = isArcade ? 1.0 : 0.52;
+
+    const baseHoriz = (5.0 + Math.random() * 4.5) * scale * horizMult;
+    const baseUp = ((3.4 + Math.random() * 3.8) * scale + (isPostDeath ? 2.2 : 0.5)) * upMult;
 
     // Random slight torque bias so direct dead-center blasts still induce realistic asymmetric tumbles
-    const spinBias = (Math.random() - 0.5) * 2.6 * scale;
-    const pitchBias = (Math.random() - 0.35) * 2.8 * scale;
+    const spinBias = (Math.random() - 0.5) * 2.6 * scale * spinMult;
+    const pitchBias = (Math.random() - 0.35) * 2.8 * scale * spinMult;
     const pelvisY = particles[0].y;
 
     for (let i = 0; i < particles.length; i++) {
@@ -4934,8 +5008,8 @@ export class AC130Simulator {
     });
 
     const granted = this.arcade.grantPowerup(pu.type, pu.pos);
-    if (pu.type === 'noCooldown') {
-      // Immediately clear active reload waits and barrel heat so rapid-fire begins instantly!
+    if (pu.type === 'noCooldown' || pu.type === 'zeroSpread') {
+      // Deadeye & Overdrive both immediately clear active reload waits and 25mm barrel heat!
       for (let i = 0; i < this.weaponCooldowns.length; i++) this.weaponCooldowns[i] = 0;
       this.gatlingOverheated = false;
       this.gatlingHeat = 0;
@@ -5050,6 +5124,219 @@ export class AC130Simulator {
         this._selectWeapon(0);
       }
     }
+  }
+
+  /* -------------------------------------------------------------------
+     DESTRUCTIBLE BUILDINGS -> TUMBLING 3D GIBS, RUBBLE & NAV UNBLOCKING
+     ------------------------------------------------------------------- */
+  _distanceToBuilding(x, z, b) {
+    if (b.type === 'obb') {
+      const dx = x - b.x;
+      const dz = z - b.z;
+      const lx = dx * b.cos - dz * b.sin;
+      const lz = dx * b.sin + dz * b.cos;
+      const cx = THREE.MathUtils.clamp(lx, -b.hw, b.hw);
+      const cz = THREE.MathUtils.clamp(lz, -b.hd, b.hd);
+      return Math.hypot(lx - cx, lz - cz);
+    }
+    if (b.type === 'poly' && b.poly) {
+      if (RealWorldMapLoader.pointInPolygon(x, z, b.poly)) return 0;
+      let bestSq = Infinity;
+      const poly = b.poly;
+      for (let j = 0, k = poly.length - 1; j < poly.length; k = j++) {
+        const cp = this._closestPointOnSegment(x, z, poly[k].x, poly[k].z, poly[j].x, poly[j].z);
+        if (cp.distSq < bestSq) bestSq = cp.distSq;
+      }
+      return Math.sqrt(bestSq);
+    }
+    return Math.max(0, Math.hypot(x - b.x, z - b.z) - b.radius);
+  }
+
+  _updateNavGridAroundBox(minX, maxX, minZ, maxZ) {
+    const g = this.navGrid;
+    if (!g) return;
+    const gx0 = THREE.MathUtils.clamp(Math.floor((minX - g.min) / g.cellSize), 0, g.cols - 1);
+    const gx1 = THREE.MathUtils.clamp(Math.floor((maxX - g.min) / g.cellSize), 0, g.cols - 1);
+    const gz0 = THREE.MathUtils.clamp(Math.floor((minZ - g.min) / g.cellSize), 0, g.rows - 1);
+    const gz1 = THREE.MathUtils.clamp(Math.floor((maxZ - g.min) / g.cellSize), 0, g.rows - 1);
+
+    for (let gz = gz0; gz <= gz1; gz++) {
+      const wz = g.min + (gz + 0.5) * g.cellSize;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const wx = g.min + (gx + 0.5) * g.cellSize;
+        const idx = gz * g.cols + gx;
+        const inWater = this._isBlockedByWater(wx, wz);
+        if (inWater || this._isBlockedByBuilding(wx, wz, 1.45)) {
+          g.staticBlocked[idx] = 1;
+          g.staticVehBlocked[idx] = 1;
+        } else {
+          g.staticBlocked[idx] = 0;
+          const vehPad = g.roadMask[idx] === 2 ? 1.85 : 2.45;
+          g.staticVehBlocked[idx] = this._isBlockedByBuilding(wx, wz, vehPad) ? 1 : 0;
+        }
+      }
+    }
+    this.navDirty = true;
+  }
+
+  _spawnBuildingGibs(b, blastPos, wpn, count, isCollapse = true) {
+    const gy = this._getGroundHeight(b.x, b.z);
+    const isArcade = !!(this.arcade && this.arcade.enabled);
+    const blastScale = (wpn && wpn.isNuke ? 1.85 : (isArcade ? 1.25 : 0.78));
+
+    // Cap total active flying debris/gibs to keep 60fps locked even if a Nuke levels a city block
+    const maxDebris = 140;
+    if (this.debris.length + count > maxDebris) {
+      const removeN = Math.min(this.debris.length, this.debris.length + count - maxDebris);
+      for (let k = 0; k < removeN; k++) {
+        const old = this.debris.shift();
+        if (old && old.mesh) this.fxGroup.remove(old.mesh);
+      }
+    }
+
+    const spanX = b.type === 'obb' ? b.hw : b.radius * 0.68;
+    const spanZ = b.type === 'obb' ? b.hd : b.radius * 0.68;
+
+    for (let i = 0; i < count; i++) {
+      // Sample gib origin inside the building's 3D footprint & elevation
+      let gx, gz;
+      if (b.type === 'obb') {
+        const lx = (Math.random() * 2 - 1) * spanX * 0.92;
+        const lz = (Math.random() * 2 - 1) * spanZ * 0.92;
+        gx = b.x + lx * b.wCos - lz * b.wSin;
+        gz = b.z + lx * b.wSin + lz * b.wCos;
+      } else {
+        const ang = Math.random() * Math.PI * 2;
+        const rr = Math.sqrt(Math.random()) * spanX;
+        gx = b.x + Math.cos(ang) * rr;
+        gz = b.z + Math.sin(ang) * rr;
+      }
+      const gibY = gy + 0.6 + Math.random() * Math.max(1.2, b.height * 0.92);
+
+      // Mix of glowing interior masonry slabs, structural beams, and cooler outer wall chunks
+      const isHotCore = Math.random() < (isCollapse ? 0.55 : 0.35);
+      const isBeam = isCollapse && Math.random() < 0.25;
+      const startShade = isHotCore ? 0.94 : 0.64;
+      const mat = new THREE.MeshLambertMaterial({
+        color: new THREE.Color(startShade, startShade, startShade)
+      });
+      const mesh = new THREE.Mesh(this.assets.geo.box, mat);
+      if (isBeam) {
+        mesh.scale.set(0.45 + Math.random() * 0.45, 0.42 + Math.random() * 0.35, 1.8 + Math.random() * 2.2);
+      } else if (isCollapse) {
+        mesh.scale.set(0.85 + Math.random() * 1.65, 0.45 + Math.random() * 1.15, 0.85 + Math.random() * 1.65);
+      } else {
+        mesh.scale.set(0.45 + Math.random() * 0.75, 0.35 + Math.random() * 0.55, 0.45 + Math.random() * 0.75);
+      }
+      mesh.position.set(gx, gibY, gz);
+      this.fxGroup.add(mesh);
+
+      // Outward radial blast + upward pop velocity
+      const dx = gx - blastPos.x;
+      const dz = gz - blastPos.z;
+      const d = Math.hypot(dx, dz);
+      const outX = d > 0.25 ? dx / d : Math.cos(Math.random() * Math.PI * 2);
+      const outZ = d > 0.25 ? dz / d : Math.sin(Math.random() * Math.PI * 2);
+      const jitterAng = (Math.random() - 0.5) * 0.9;
+      const vxDir = outX * Math.cos(jitterAng) - outZ * Math.sin(jitterAng);
+      const vzDir = outX * Math.sin(jitterAng) + outZ * Math.cos(jitterAng);
+
+      const hSpd = (isCollapse ? 5.5 + Math.random() * 12.5 : 4.5 + Math.random() * 8.0) * blastScale;
+      const uSpd = (isCollapse ? 6.0 + Math.random() * 11.5 : 4.0 + Math.random() * 6.5) * blastScale;
+
+      this.debris.push({
+        mesh,
+        pos: mesh.position.clone(),
+        vel: new THREE.Vector3(vxDir * hSpd, uSpd, vzDir * hSpd),
+        angVel: new THREE.Vector3((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9),
+        age: 0,
+        maxAge: isCollapse ? 10.5 + Math.random() * 3.5 : 6.0,
+        startShade
+      });
+    }
+  }
+
+  _createBuildingRubble(b) {
+    const gy = this._getGroundHeight(b.x, b.z);
+    const g = new THREE.Group();
+    g.position.set(b.x, gy, b.z);
+    if (b.type === 'obb') {
+      g.rotation.y = Math.atan2(b.wSin, b.wCos);
+    }
+
+    const rubbleDark = new THREE.MeshLambertMaterial({ color: 0x3b3b3b });
+    const rubbleMid = new THREE.MeshLambertMaterial({ color: 0x565656 });
+    const emberWarm = new THREE.MeshBasicMaterial({ color: 0xb8b8b8 });
+
+    const hw = b.type === 'obb' ? b.hw : b.radius * 0.62;
+    const hd = b.type === 'obb' ? b.hd : b.radius * 0.62;
+    const slabCount = b.kind === 'wall' ? 5 : (b.kind === 'prop' ? 3 : 8);
+
+    // Low jagged mound of collapsed wall/roof slabs & smoldering core blocks
+    for (let i = 0; i < slabCount; i++) {
+      const mat = i === 0 ? emberWarm : (i % 2 === 0 ? rubbleDark : rubbleMid);
+      const slab = new THREE.Mesh(this.assets.geo.box, mat);
+      const sw = Math.max(1.2, hw * (0.45 + Math.random() * 0.65));
+      const sd = Math.max(1.0, hd * (0.45 + Math.random() * 0.65));
+      const sh = b.kind === 'prop' ? 0.38 + Math.random() * 0.35 : 0.45 + Math.random() * 0.85;
+      slab.scale.set(sw, sh, sd);
+      slab.position.set(
+        (Math.random() * 2 - 1) * hw * 0.45,
+        sh * 0.38,
+        (Math.random() * 2 - 1) * hd * 0.45
+      );
+      slab.rotation.set(
+        (Math.random() - 0.5) * 0.42,
+        (Math.random() - 0.5) * 1.1,
+        (Math.random() - 0.5) * 0.42
+      );
+      g.add(slab);
+    }
+
+    this.envGroup.add(g);
+    b.rubbleMesh = g;
+  }
+
+  _destroyBuilding(b, blastPos, wpn) {
+    if (b.destroyed) return false;
+    b.destroyed = true;
+    b.hp = 0;
+    if (b.mesh) b.mesh.visible = false;
+
+    const gibCount = b.kind === 'prop' ? 8 : (b.kind === 'wall' ? 12 : Math.min(26, Math.max(14, Math.round(b.radius * 2.1))));
+    this._spawnBuildingGibs(b, blastPos, wpn, gibCount, true);
+    this._createBuildingRubble(b);
+
+    // Rising collapse dust & hot thermal smoke plume
+    const gy = this._getGroundHeight(b.x, b.z);
+    const plumeCount = b.kind === 'building' ? 6 : 3;
+    for (let p = 0; p < plumeCount; p++) {
+      this._spawnSmokePuff(
+        b.x + (Math.random() - 0.5) * b.radius * 1.1,
+        gy + 1.2 + Math.random() * Math.min(6, b.height * 0.55),
+        b.z + (Math.random() - 0.5) * b.radius * 1.1,
+        Math.max(4.5, b.radius * (0.55 + Math.random() * 0.45)),
+        7.5 + Math.random() * 3.0
+      );
+    }
+
+    // Immediately open the demolished structure's footprint in the navgrid so troops & vehicles can cross the breach!
+    const pad = b.radius + 4.5;
+    this._updateNavGridAroundBox(b.x - pad, b.x + pad, b.z - pad, b.z + pad);
+    return true;
+  }
+
+  _damageBuilding(b, dmg, blastPos, wpn) {
+    if (b.destroyed || b.hp === undefined) return false;
+    b.hp -= dmg;
+    if (b.hp <= 0) {
+      return this._destroyBuilding(b, blastPos, wpn);
+    }
+    // Visible masonry chips flying off on heavy non-lethal hits
+    if (dmg >= 55) {
+      this._spawnBuildingGibs(b, blastPos, wpn, 4, false);
+    }
+    return false;
   }
 
   _triggerExplosion(pos, wpn) {
@@ -5279,6 +5566,39 @@ export class AC130Simulator {
       }
     }
 
+    // Structural blast damage against buildings, compound walls & parked props
+    let buildingsDestroyedThisShot = 0;
+    const structMult = wpn.isNuke ? 2.6 : (wpn.id === 0 ? 1.18 : (wpn.id === 1 ? 0.85 : 0.25));
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.destroyed) continue;
+      const broad = wpn.radius + b.radius + 2.5;
+      const bdx = b.x - pos.x;
+      const bdz = b.z - pos.z;
+      if (bdx * bdx + bdz * bdz > broad * broad) continue;
+
+      const edgeDist = this._distanceToBuilding(pos.x, pos.z, b);
+      if (edgeDist < wpn.radius + 2.0) {
+        const falloff = Math.max(0.22, 1 - (edgeDist / (wpn.radius + 2.0)) * 0.72);
+        const structDmg = wpn.damage * falloff * structMult;
+        if (this._damageBuilding(b, structDmg, pos, wpn)) {
+          buildingsDestroyedThisShot++;
+        }
+      }
+    }
+    if (buildingsDestroyedThisShot > 0) {
+      if (typeof this.audio.playBuildingCollapse === 'function') {
+        this.audio.playBuildingCollapse();
+      }
+      if (this.arcade.enabled && !wpn.isNuke) {
+        if (buildingsDestroyedThisShot === 1) {
+          this.arcade.awardBonus(pos, 'BUILDING DEMOLISHED!', 250, 2);
+        } else {
+          this.arcade.awardBonus(pos, `DEMOLITION x${buildingsDestroyedThisShot}!`, 250 * buildingsDestroyedThisShot, 3);
+        }
+      }
+    }
+
     // Physical fear/panic evaluation for surviving NPCs on both sides
     this._applyThreatStimulus(pos, wpn.radius, wpn.damage, true);
 
@@ -5371,6 +5691,7 @@ export class AC130Simulator {
       let hitBuilding = false;
       for (let bIdx = 0; bIdx < this.buildings.length; bIdx++) {
         const b = this.buildings[bIdx];
+        if (b.destroyed) continue;
         const dx = p.pos.x - b.x;
         const dz = p.pos.z - b.z;
         if (dx * dx + dz * dz <= b.radius * b.radius) {
@@ -5494,8 +5815,9 @@ export class AC130Simulator {
     const statusLine = document.getElementById('weapon-status-line');
     const cd = this.weaponCooldowns[this.weaponIdx];
     const modTags = [];
-    if (this.arcade.hasZeroSpread()) modTags.push(`0° SPREAD ${Math.ceil(this.arcade.zeroSpreadTimer)}s`);
-    if (this.arcade.hasNoCooldown()) modTags.push(`OVERDRIVE ${Math.ceil(this.arcade.noCooldownTimer)}s`);
+    if (this.arcade.hasZeroSpread()) modTags.push(`DEADEYE ${Math.ceil(this.arcade.zeroSpreadTimer)}s`);
+    const effOverdrive = Math.max(this.arcade.noCooldownTimer, this.arcade.zeroSpreadTimer);
+    if (this.arcade.hasNoCooldown()) modTags.push(`OVERDRIVE ${Math.ceil(effOverdrive)}s`);
     const modSuffix = modTags.length > 0 ? `  [ ${modTags.join(' • ')} ]` : '';
 
     if (this.weaponIdx === 3) {
@@ -5713,7 +6035,8 @@ export class AC130Simulator {
       ctx.setLineDash([]);
       ctx.font = 'bold 10px "Share Tech Mono", monospace';
       ctx.textAlign = 'left';
-      ctx.fillText(`⚡ OVERDRIVE ${this.arcade.noCooldownTimer.toFixed(1)}s`, cx + 66, cy + 4);
+      const effOver = Math.max(this.arcade.noCooldownTimer, this.arcade.zeroSpreadTimer);
+      ctx.fillText(`⚡ OVERDRIVE ${effOver.toFixed(1)}s`, cx + 66, cy + 4);
       ctx.restore();
     }
 

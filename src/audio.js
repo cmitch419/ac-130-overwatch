@@ -244,6 +244,25 @@ export class TacticalAudio {
     });
   }
 
+  playBuildingCollapse() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    // Deep masonry crumble + low structural thud + cascading debris noise
+    this._noiseBurst(1.35, 320, 0.58, t);
+    this._noiseBurst(0.85, 920, 0.24, t + 0.12);
+    const sub = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(74, t);
+    sub.frequency.exponentialRampToValueAtTime(22, t + 0.95);
+    g.gain.setValueAtTime(0.45, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 1.05);
+    sub.connect(g);
+    g.connect(this.master);
+    sub.start(t);
+    sub.stop(t + 1.1);
+  }
+
   _noiseBurst(dur, cutoff, gainVal, startTime) {
     if (!this.ctx || !this.noiseBuf) return;
     const src = this.ctx.createBufferSource();

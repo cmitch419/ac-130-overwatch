@@ -31,7 +31,7 @@ export class ArcadeManager {
   }
 
   hasNoCooldown() {
-    return this.enabled && this.noCooldownTimer > 0;
+    return this.enabled && (this.noCooldownTimer > 0 || this.zeroSpreadTimer > 0);
   }
 
   hasNuke() {
@@ -48,14 +48,14 @@ export class ArcadeManager {
       this.zeroSpreadTimer = Math.min(36, wasActive ? this.zeroSpreadTimer + 12 : 18);
       const pts = Math.round(150 * mult);
       this.score += pts;
-      this.addPopup(worldPos, `◎ 0° SPREAD! (${Math.round(this.zeroSpreadTimer)}s) +${pts}`, '#67e8f9');
+      this.addPopup(worldPos, `◎ DEADEYE + OVERDRIVE! (${Math.round(this.zeroSpreadTimer)}s) +${pts}`, '#67e8f9');
       this.showCallout(
-        wasActive ? '0° SPREAD EXTENDED!' : 'DEADEYE — 0° SPREAD!',
-        `PINPOINT BALLISTICS ${Math.round(this.zeroSpreadTimer)}s // +${pts} PTS`,
-        2,
+        wasActive ? 'DEADEYE EXTENDED!' : 'DEADEYE — 0° SPREAD + OVERDRIVE!',
+        `PINPOINT LASER + NO COOLDOWN ${Math.round(this.zeroSpreadTimer)}s // +${pts} PTS`,
+        3,
         true
       );
-      result.radio = 'Fire-control laser locked — zero bullet spread active!';
+      result.radio = 'Fire-control laser locked — zero spread & rapid-fire overdrive active!';
     } else if (type === 'noCooldown') {
       const wasActive = this.noCooldownTimer > 0;
       this.noCooldownTimer = Math.min(28, wasActive ? this.noCooldownTimer + 10 : 14);
@@ -286,10 +286,11 @@ export class ArcadeManager {
 
     const rowOver = document.getElementById('pu-row-overdrive');
     const timeOver = document.getElementById('pu-time-overdrive');
+    const effOverdriveTime = Math.max(this.noCooldownTimer, this.zeroSpreadTimer);
     if (rowOver && timeOver) {
-      rowOver.classList.toggle('hidden-ui', this.noCooldownTimer <= 0);
-      if (this.noCooldownTimer > 0) {
-        timeOver.textContent = `${this.noCooldownTimer.toFixed(1)}s`;
+      rowOver.classList.toggle('hidden-ui', effOverdriveTime <= 0);
+      if (effOverdriveTime > 0) {
+        timeOver.textContent = `${effOverdriveTime.toFixed(1)}s`;
       }
     }
 
