@@ -1,0 +1,201 @@
+/* =====================================================================
+   3. PROCEDURAL WEB AUDIO ENGINE (NO EXTERNAL AUDIO URLS)
+   ===================================================================== */
+export class TacticalAudio {
+  constructor() {
+    this.ctx = null;
+    this.master = null;
+    this.noiseBuf = null;
+    this.droneGain = null;
+    this.muted = false;
+  }
+
+  init() {
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      return;
+    }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.42;
+      this.master.connect(this.ctx.destination);
+
+      const len = this.ctx.sampleRate * 2.5;
+      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = this.noiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+
+      // Subtle AC-130 turboprop cabin drone
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      this.droneGain = this.ctx.createGain();
+
+      osc1.type = 'sawtooth';
+      osc1.frequency.value = 64;
+      osc2.type = 'triangle';
+      osc2.frequency.value = 96.5;
+
+      filter.type = 'lowpass';
+      filter.frequency.value = 145;
+      this.droneGain.gain.value = 0.065;
+
+      osc1.connect(filter);
+      osc2.connect(filter);
+      filter.connect(this.droneGain);
+      this.droneGain.connect(this.master);
+      osc1.start();
+      osc2.start();
+    } catch (err) {
+      this.ctx = null;
+    }
+  }
+
+  playFire(weaponId) {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+
+    if (weaponId === 0) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(118, t);
+      osc.frequency.exponentialRampToValueAtTime(28, t + 0.48);
+      g.gain.setValueAtTime(0.75, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.56);
+      this._noiseBurst(0.28, 320, 0.45, t);
+    } else if (weaponId === 1) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(175, t);
+      osc.frequency.exponentialRampToValueAtTime(48, t + 0.16);
+      g.gain.setValueAtTime(0.45, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.19);
+      this._noiseBurst(0.11, 720, 0.28, t);
+    } else {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(230 + Math.random() * 35, t);
+      osc.frequency.exponentialRampToValueAtTime(95, t + 0.055);
+      g.gain.setValueAtTime(0.22, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.065);
+      this._noiseBurst(0.045, 1400, 0.16, t);
+    }
+  }
+
+  playImpact(weaponId) {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    if (weaponId === 0) {
+      this._noiseBurst(1.15, 240, 0.62, t);
+      const sub = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(68, t);
+      sub.frequency.exponentialRampToValueAtTime(20, t + 0.85);
+      g.gain.setValueAtTime(0.55, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.9);
+      sub.connect(g);
+      g.connect(this.master);
+      sub.start(t);
+      sub.stop(t + 0.92);
+    } else if (weaponId === 1) {
+      this._noiseBurst(0.42, 460, 0.34, t);
+    } else {
+      this._noiseBurst(0.12, 950, 0.12, t);
+    }
+  }
+
+  playRelayClick() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(1180, t);
+    osc.frequency.exponentialRampToValueAtTime(480, t + 0.028);
+    g.gain.setValueAtTime(0.12, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.032);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(t);
+    osc.stop(t + 0.035);
+  }
+
+  playRadioChirp() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    this._noiseBurst(0.06, 2200, 0.1, t);
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1520, t);
+    osc.frequency.setValueAtTime(1840, t + 0.035);
+    g.gain.setValueAtTime(0.08, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(t);
+    osc.stop(t + 0.09);
+  }
+
+  playArcadeStinger(tier = 1) {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    const notes =
+      tier >= 3 ? [523.25, 659.25, 783.99, 1046.5] :
+      tier === 2 ? [440.0, 554.37, 659.25] :
+      [587.33, 880.0];
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = tier >= 3 ? 'sawtooth' : 'triangle';
+      const start = t + idx * 0.065;
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.14, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(start);
+      osc.stop(start + 0.26);
+    });
+  }
+
+  _noiseBurst(dur, cutoff, gainVal, startTime) {
+    if (!this.ctx || !this.noiseBuf) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const flt = this.ctx.createBiquadFilter();
+    flt.type = 'lowpass';
+    flt.frequency.value = cutoff;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(gainVal, startTime);
+    g.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
+    src.connect(flt);
+    flt.connect(g);
+    g.connect(this.master);
+    src.start(startTime, Math.random() * 0.5, dur + 0.02);
+  }
+}
+

@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AC-130H Spectre — FLIR Overwatch</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Inter:wght@400;600;700&display=swap');
+
+    :root {
+      --hud-fg: rgba(236, 248, 240, 0.92);
+      --hud-dim: rgba(210, 232, 218, 0.58);
+      --hud-bg: rgba(10, 14, 12, 0.62);
+      --hud-border: rgba(224, 244, 230, 0.34);
+      --hud-shadow: 0 0 6px rgba(0, 0, 0, 0.92);
+      --hud-accent: #d8f8e1;
+      --hud-warn: #ffd166;
+      --hud-danger: #ff6b6b;
+    }
+
+    body.bhot-mode {
+      --hud-fg: rgba(16, 22, 18, 0.92);
+      --hud-dim: rgba(24, 34, 28, 0.65);
+      --hud-bg: rgba(236, 242, 238, 0.72);
+      --hud-border: rgba(20, 30, 24, 0.38);
+      --hud-shadow: 0 0 4px rgba(255, 255, 255, 0.85);
+      --hud-accent: #102016;
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #141716;
+      font-family: 'Share Tech Mono', monospace;
+      color: var(--hud-fg);
+    }
+
+    #viewport {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      cursor: crosshair;
+      touch-action: none;
+    }
+
+    #viewport canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .hud-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 10;
+      text-shadow: var(--hud-shadow);
+    }
+
+    .hud-panel {
+      background: var(--hud-bg);
+      border: 1px solid var(--hud-border);
+      border-radius: 6px;
+      backdrop-filter: blur(4px);
+      pointer-events: auto;
+    }
+
+    .hud-btn {
+      pointer-events: auto;
+      background: var(--hud-bg);
+      color: var(--hud-fg);
+      border: 1px solid var(--hud-border);
+      border-radius: 6px;
+      padding: 0.42rem 0.7rem;
+      font-family: 'Share Tech Mono', monospace;
+      font-size: 0.78rem;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    }
+
+    .hud-btn:hover {
+      border-color: var(--hud-fg);
+      background: rgba(128, 150, 136, 0.28);
+    }
+
+    .hud-btn:active {
+      transform: scale(0.96);
+    }
+
+    .hud-btn.active {
+      background: var(--hud-fg);
+      color: #0b100d;
+      border-color: var(--hud-fg);
+      text-shadow: none;
+      font-weight: 700;
+    }
+
+    body.bhot-mode .hud-btn.active {
+      background: #141c17;
+      color: #eef6f0;
+    }
+
+    #reticle-canvas, #compass-canvas {
+      pointer-events: none;
+      display: block;
+    }
+
+    #reticle-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 12;
+    }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      background: rgba(6, 9, 8, 0.76);
+      backdrop-filter: blur(6px);
+    }
+
+    .modal-card {
+      width: 100%;
+      max-width: 680px;
+      max-height: 92vh;
+      overflow-y: auto;
+      background: rgba(14, 19, 16, 0.94);
+      border: 1px solid rgba(210, 238, 220, 0.36);
+      border-radius: 12px;
+      color: #e6f4ea;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.75);
+      text-shadow: none;
+    }
+
+    .tactical-btn {
+      background: linear-gradient(180deg, rgba(226, 246, 232, 0.16), rgba(180, 212, 192, 0.08));
+      border: 1px solid rgba(215, 242, 224, 0.45);
+      color: #effaf2;
+      border-radius: 8px;
+      padding: 0.65rem 1.15rem;
+      font-family: 'Share Tech Mono', monospace;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .tactical-btn:hover {
+      background: rgba(226, 246, 232, 0.25);
+      border-color: #ffffff;
+      transform: translateY(-1px);
+    }
+
+    .tactical-btn.primary {
+      background: linear-gradient(180deg, #dcf5e4, #a9d9b8);
+      color: #0b140e;
+      border-color: #ffffff;
+      font-weight: 700;
+    }
+
+    .tactical-btn.primary:hover {
+      background: linear-gradient(180deg, #effcf3, #bfe8cc);
+    }
+
+    .radio-line {
+      animation: radioSlide 0.25s ease-out;
+    }
+
+    @keyframes radioSlide {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .pulse-warn {
+      animation: pulseWarn 0.9s infinite ease-in-out;
+    }
+
+    @keyframes pulseWarn {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    @keyframes arcadePop {
+      0% { opacity: 0; transform: scale(0.72) translateY(10px); }
+      18% { opacity: 1; transform: scale(1.08) translateY(0); }
+      32% { opacity: 1; transform: scale(1.0) translateY(0); }
+      82% { opacity: 1; transform: scale(1.0) translateY(0); }
+      100% { opacity: 0; transform: scale(0.95) translateY(-8px); }
+    }
+
+    .arcade-pop {
+      animation: arcadePop 2.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .hud-btn.arcade-on {
+      border-color: #ffd166;
+      color: #ffd166;
+      box-shadow: 0 0 12px rgba(255, 209, 102, 0.35);
+    }
+
+    body.bhot-mode .hud-btn.arcade-on {
+      border-color: #9a5b00;
+      color: #7c4700;
+      background: rgba(255, 224, 150, 0.85);
+    }
+
+    .hidden-ui {
+      display: none !important;
+    }
+
+    /* Mobile Touch Controls */
+    #touch-controls {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 20;
+    }
+
+    .touch-fire-btn {
+      pointer-events: auto;
+      width: 78px;
+      height: 78px;
+      border-radius: 9999px;
+      background: rgba(255, 92, 92, 0.24);
+      border: 2px solid rgba(255, 130, 130, 0.78);
+      color: #fff;
+      font-family: 'Share Tech Mono', monospace;
+      font-size: 0.82rem;
+      letter-spacing: 0.1em;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 18px rgba(255, 70, 70, 0.35);
+    }
+
+    .touch-fire-btn:active {
+      background: rgba(255, 92, 92, 0.55);
+      transform: scale(0.94);
+    }
+
+    @media (min-width: 960px) {
+      .mobile-only { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Main 3D WebGL FLIR Viewport -->
+  <div id="viewport"></div>
+
+  <!-- Dynamic Weapon Reticle Overlay Canvas -->
+  <canvas id="reticle-canvas"></canvas>
+
+  <!-- Tactical FLIR HUD -->
+  <div id="hud" class="hud-layer hidden-ui">
+    <!-- Top Bar: Compass, Mission Objective, Polarity & Controls -->
+    <div class="fixed top-2 left-2 right-2 flex flex-wrap items-start justify-between gap-2">
+      <!-- Top-Left: Sensor Telemetry -->
+      <div class="hud-panel px-3 py-2 text-xs leading-tight min-w-[190px]">
+        <div class="flex items-center justify-between gap-3 font-bold tracking-widest">
+          <span id="hud-polarity">FLIR: WHOT</span>
+          <span id="hud-zoom">FOV 34°</span>
+        </div>
+        <div class="mt-1 opacity-85" id="hud-ao-label">AO: SYNTHETIC VALLEY</div>
+        <div class="opacity-80" id="hud-coords">37°13'46"N 080°25'20"W</div>
+        <div class="flex items-center gap-3 mt-1 opacity-80">
+          <span id="hud-alt">ALT 1420m ASL</span>
+          <span id="hud-slant">RNG 235m</span>
+        </div>
+      </div>
+
+      <!-- Top-Center: Compass Tape & Current Objective -->
+      <div class="flex flex-col items-center gap-1 flex-1 max-w-[440px] mx-auto">
+        <div class="hud-panel px-2 py-1 w-full max-w-[340px]">
+          <canvas id="compass-canvas" class="w-full h-7"></canvas>
+        </div>
+        <div class="hud-panel px-3 py-1.5 text-center text-xs w-full">
+          <div class="tracking-widest font-bold" id="hud-phase">PHASE 1/3 — ADVANCE TO CROSSROADS</div>
+          <div class="opacity-85 mt-0.5" id="hud-obj-detail">Escort Alpha Team (blinking IR strobes) to Objective Alpha</div>
+          <div class="w-full h-1.5 bg-black/40 rounded overflow-hidden mt-1.5">
+            <div id="hud-progress-bar" class="h-full bg-current transition-all duration-300" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top-Right: Squad Status & Action Buttons -->
+      <div class="flex flex-col items-end gap-1.5">
+        <div class="hud-panel px-3 py-2 text-xs text-right min-w-[190px]">
+          <div class="flex items-center justify-between gap-3">
+            <span class="opacity-80">ALPHA SQUAD</span>
+            <span id="hud-squad-count" class="font-bold">4/4 OK</span>
+          </div>
+          <div class="flex items-center justify-between gap-3 mt-0.5">
+            <span class="opacity-80">HOSTILES KIA</span>
+            <span id="hud-kills" class="font-bold">0</span>
+          </div>
+          <div class="flex items-center justify-between gap-3 mt-0.5">
+            <span class="opacity-80">VEHICLES</span>
+            <span id="hud-veh-kills" class="font-bold">0</span>
+          </div>
+        </div>
+        <div class="flex flex-wrap justify-end gap-1.5">
+          <button id="btn-set-wp" class="hud-btn" title="Order Alpha Team to Crosshair [E / Middle-Click]">SET WP [E]</button>
+          <button id="btn-auto-obj" class="hud-btn active" title="Resume Active Phase Objective [R]">AUTO OBJ [R]</button>
+          <button id="btn-arcade" class="hud-btn" title="Toggle Arcade Mode [X]">ARCADE: OFF [X]</button>
+          <button id="btn-polarity" class="hud-btn" title="Toggle WHOT/BHOT [Tab / Right-Click]">WHOT/BHOT [TAB]</button>
+          <button id="btn-realmap" class="hud-btn" title="Load Real-World 3D Map [G]">REAL MAP [G]</button>
+          <button id="btn-inspector" class="hud-btn" title="3D Model Recon Inspector [M]">RECON [M]</button>
+          <button id="btn-pause" class="hud-btn" title="Pause [Esc / P]">PAUSE [P]</button>
+        </div>
+        <!-- Arcade Score & Streak Panel (visible only when Arcade Mode is ON) -->
+        <div id="arcade-hud" class="hud-panel px-3 py-1.5 text-xs text-right min-w-[190px] hidden-ui">
+          <div class="flex items-center justify-between gap-3">
+            <span class="opacity-80">SCORE</span>
+            <span id="arcade-score" class="font-bold tracking-wider">0</span>
+          </div>
+          <div class="flex items-center justify-between gap-3 mt-0.5">
+            <span class="opacity-80">STREAK / MULT</span>
+            <span id="arcade-streak" class="font-bold">0 // x1.0</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Arcade Multikill / Streak / Trick Callout Banner -->
+    <div id="arcade-callout" class="fixed top-36 left-1/2 -translate-x-1/2 pointer-events-none text-center hidden-ui z-20">
+      <div id="arcade-callout-title" class="px-5 py-1.5 rounded-lg border border-amber-300/80 bg-black/80 text-amber-200 text-lg sm:text-2xl font-bold tracking-[0.18em] shadow-xl">
+        TRIPLE KILL!
+      </div>
+      <div id="arcade-callout-sub" class="mt-1 text-xs tracking-[0.16em] text-emerald-200 font-bold">
+        +450 PTS // COMBO x2.0
+      </div>
+    </div>
+
+    <!-- Danger Close / Warning Banner -->
+    <div id="danger-banner" class="fixed top-28 left-1/2 -translate-x-1/2 hidden-ui">
+      <div class="px-4 py-1.5 rounded border border-red-400 bg-red-950/80 text-red-100 text-xs tracking-widest font-bold pulse-warn">
+        ⚠ DANGER CLOSE — FRIENDLY IR STROBES IN BLAST ZONE ⚠
+      </div>
+    </div>
+
+    <!-- Bottom-Left: Radio Chatter Feed -->
+    <div class="fixed bottom-24 sm:bottom-4 left-2 w-[270px] sm:w-[340px] max-w-[calc(100vw-1rem)]">
+      <div class="hud-panel p-2.5 text-xs">
+        <div class="flex items-center justify-between opacity-75 border-b border-current/20 pb-1 mb-1.5">
+          <span>UHF GUARD // 243.0 MHz</span>
+          <span id="hud-audio-status">AUDIO ON</span>
+        </div>
+        <div id="radio-log" class="space-y-1 max-h-28 overflow-hidden"></div>
+      </div>
+    </div>
+
+    <!-- Bottom-Center: Weapon Selector & Reload/Heat Telemetry -->
+    <div class="fixed bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
+      <div id="weapon-status-line" class="hud-panel px-3 py-1 text-xs tracking-wider">
+        105MM M102 HOWITZER — READY
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="btn-wpn-0" class="hud-btn active" data-wpn="0">1: 105MM</button>
+        <button id="btn-wpn-1" class="hud-btn" data-wpn="1">2: 40MM</button>
+        <button id="btn-wpn-2" class="hud-btn" data-wpn="2">3: 25MM</button>
+      </div>
+    </div>
+
+    <!-- Bottom-Right: Control Hint -->
+    <div class="fixed bottom-4 right-2 hidden md:block">
+      <div class="hud-panel px-3 py-2 text-[11px] leading-relaxed opacity-85">
+        <div><span class="font-bold">MOUSE / WASD</span> Slew Optics &nbsp;|&nbsp; <span class="font-bold">LMB / SPACE</span> Fire</div>
+        <div><span class="font-bold">1-3 / F / WHEEL</span> Weapon &nbsp;|&nbsp; <span class="font-bold">TAB / RMB</span> WHOT/BHOT</div>
+        <div><span class="font-bold">E / MMB</span> Squad Waypoint &nbsp;|&nbsp; <span class="font-bold">R</span> Auto Objective</div>
+        <div><span class="font-bold">X</span> Arcade Mode &nbsp;|&nbsp; <span class="font-bold">G</span> Real Map &nbsp;|&nbsp; <span class="font-bold">M</span> Recon &nbsp;|&nbsp; <span class="font-bold">P</span> Pause</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Touch Controls -->
+  <div id="touch-controls" class="mobile-only hidden-ui">
+    <div class="fixed bottom-24 right-4 flex flex-col items-center gap-3">
+      <button id="touch-fire" class="touch-fire-btn">FIRE</button>
+    </div>
+  </div>
+
+  <!-- Model Recon Inspector HUD -->
+  <div id="inspector-hud" class="hud-layer hidden-ui">
+    <div class="fixed top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
+      <div class="hud-panel px-3.5 py-2.5 text-xs">
+        <div class="font-bold tracking-widest text-sm" id="insp-title">FRIENDLY OPERATOR — ALPHA SQUAD</div>
+        <div class="opacity-80 mt-0.5" id="insp-desc">FAST Helmet w/ IR Strobe, Plate Carrier, Suppressed M4 Carbine, Thermal Uniform Shading</div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="insp-polarity" class="hud-btn">WHOT/BHOT [TAB]</button>
+        <button id="insp-close" class="hud-btn active">RETURN TO MISSION [M]</button>
+      </div>
+    </div>
+
+    <div class="fixed bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 max-w-[96vw]">
+      <div class="hud-panel px-3 py-1 text-[11px] opacity-85">
+        DRAG TO ORBIT • SCROLL TO ZOOM • LIVE WEBGL FLIR SHADER
+      </div>
+      <div class="flex flex-wrap justify-center gap-1.5">
+        <button class="hud-btn insp-unit-btn active" data-unit="friendly">ALPHA OPERATOR</button>
+        <button class="hud-btn insp-unit-btn" data-unit="rifleman">HOSTILE RIFLEMAN</button>
+        <button class="hud-btn insp-unit-btn" data-unit="rpg">HOSTILE RPG-7</button>
+        <button class="hud-btn insp-unit-btn" data-unit="technical">4x4 TECHNICAL</button>
+        <button class="hud-btn insp-unit-btn" data-unit="cargo">6x6 CARGO TRUCK</button>
+        <button class="hud-btn insp-unit-btn" data-unit="heli">UH-60 BLACK HAWK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Briefing Modal -->
+  <div id="modal-briefing" class="modal-backdrop">
+    <div class="modal-card p-6 sm:p-7">
+      <div class="flex items-center justify-between border-b border-white/15 pb-3">
+        <div>
+          <div class="text-xs tracking-[0.22em] text-emerald-300/90">CALLSIGN: SPECTRE 1-1 // AN/AAQ-26 FLIR</div>
+          <h1 class="text-2xl sm:text-3xl font-bold tracking-wider mt-1">AC-130H FLIR OVERWATCH</h1>
+        </div>
+        <div class="text-right text-xs opacity-75">
+          <div>ORBIT ALT: 140m AGL</div>
+          <div id="brief-ao-badge" class="text-emerald-300 font-bold mt-0.5">AO: SYNTHETIC VALLEY</div>
+        </div>
+      </div>
+
+      <p class="mt-4 text-sm leading-relaxed opacity-90 font-sans">
+        Provide close air support for <strong>Alpha Team</strong> (4 operators identified by pulsing <strong>IR Helmet Strobes</strong>).
+        Clear enemy infantry, RPG teams, 4x4 technicals, and 6x6 troop trucks across three phases until <strong>Dustoff 2-1 (UH-60 Black Hawk)</strong> completes extraction.
+      </p>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-4 text-xs">
+        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
+          <div class="font-bold text-emerald-200">1: 105MM HOWITZER</div>
+          <div class="opacity-75 mt-1">Wide 34° FOV, 3.8s reload, massive thermal blast &amp; smoke plume.</div>
+        </div>
+        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
+          <div class="font-bold text-emerald-200">2: 40MM BOFORS</div>
+          <div class="opacity-75 mt-1">Medium 22° FOV, rhythmic HE shells. Ideal for vehicles &amp; squads.</div>
+        </div>
+        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
+          <div class="font-bold text-emerald-200">3: 25MM GATLING</div>
+          <div class="opacity-75 mt-1">Tight 13° FOV, rapid precision bursts. Watch barrel heat gauge.</div>
+        </div>
+      </div>
+
+      <div class="mt-4 p-3 rounded-lg bg-amber-500/10 border border-amber-400/30 text-xs text-amber-100">
+        <strong>PID RULE:</strong> Do <u>not</u> fire on blinking IR strobes. Hostiles lack IR strobes and move toward Alpha Team or fire from cover. Press <strong>TAB</strong> or <strong>Right-Click</strong> anytime to swap between <strong>WHOT</strong> (White-Hot) and <strong>BHOT</strong> (Black-Hot).
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2.5 mt-6">
+        <div class="flex flex-wrap gap-2">
+          <button id="btn-brief-arcade" class="tactical-btn">MODE: REALISTIC [X]</button>
+          <button id="btn-brief-realmap" class="tactical-btn">REAL-WORLD 3D MAP [G]</button>
+          <button id="btn-brief-inspector" class="tactical-btn">MODEL INSPECTOR [M]</button>
+        </div>
+        <button id="btn-start-mission" class="tactical-btn primary">ENGAGE FLIR OPTICS</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pause Modal -->
+  <div id="modal-pause" class="modal-backdrop hidden-ui">
+    <div class="modal-card p-6 max-w-md text-center">
+      <div class="text-xs tracking-[0.2em] text-emerald-300/80">OPTICS HOLD — ORBIT FROZEN</div>
+      <h2 class="text-2xl font-bold tracking-wider mt-1">MISSION PAUSED</h2>
+      <p class="text-xs opacity-75 mt-2 font-sans">Gunship orbit and thermal sensor telemetry are held in place.</p>
+      <div class="flex flex-col gap-2.5 mt-6">
+        <button id="btn-resume" class="tactical-btn primary">RESUME OVERWATCH</button>
+        <button id="btn-pause-arcade" class="tactical-btn">ARCADE MODE: OFF [X]</button>
+        <button id="btn-pause-realmap" class="tactical-btn">CHANGE AO / REAL-WORLD MAP [G]</button>
+        <button id="btn-pause-inspector" class="tactical-btn">MODEL INSPECTOR [M]</button>
+        <button id="btn-restart" class="tactical-btn">RESTART CURRENT AO</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mission Debrief Modal -->
+  <div id="modal-debrief" class="modal-backdrop hidden-ui">
+    <div class="modal-card p-6 max-w-lg">
+      <div id="debrief-tag" class="text-xs tracking-[0.2em] text-emerald-300">MISSION ACCOMPLISHED</div>
+      <h2 id="debrief-title" class="text-2xl font-bold tracking-wider mt-1">ALPHA TEAM EXTRACTED</h2>
+      <p id="debrief-reason" class="text-sm opacity-85 mt-2 font-sans"></p>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-5 text-center text-xs">
+        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
+          <div class="opacity-70">HOSTILES KIA</div>
+          <div id="stat-kills" class="text-xl font-bold mt-1">0</div>
+        </div>
+        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
+          <div class="opacity-70">VEHICLES</div>
+          <div id="stat-veh" class="text-xl font-bold mt-1">0</div>
+        </div>
+        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
+          <div class="opacity-70">ALPHA SURVIVED</div>
+          <div id="stat-squad" class="text-xl font-bold mt-1">4/4</div>
+        </div>
+        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
+          <div class="opacity-70">ROUNDS FIRED</div>
+          <div id="stat-rounds" class="text-xl font-bold mt-1">0</div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap justify-end gap-2 mt-6">
+        <button id="btn-debrief-realmap" class="tactical-btn">LOAD REAL-WORLD AO [G]</button>
+        <button id="btn-endless" class="tactical-btn">ENDLESS OVERWATCH</button>
+        <button id="btn-debrief-restart" class="tactical-btn primary">REPLAY MISSION</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Real-World 3D Map & Topography Selector Modal -->
+  <div id="modal-realmap" class="modal-backdrop hidden-ui">
+    <div class="modal-card p-6">
+      <div class="flex items-center justify-between border-b border-white/15 pb-3">
+        <div>
+          <div class="text-xs tracking-[0.2em] text-emerald-300">LIVE GEOSPATIAL TOPOGRAPHY ENGINE</div>
+          <h2 class="text-xl font-bold tracking-wider mt-0.5">REAL-WORLD 3D AO LOADER</h2>
+        </div>
+        <button id="btn-realmap-close" class="tactical-btn py-1 px-3 text-xs">CLOSE</button>
+      </div>
+
+      <p class="text-xs opacity-80 mt-3 font-sans leading-relaxed">
+        Streams real 3D elevation from <strong>AWS Terrarium DEM</strong> and real buildings, roads, rivers, parks, and forests from <strong>OpenStreetMap (Overpass API)</strong> with zero API keys—then auto-generates Alpha Team's street route, elevated enemy ambush zones, vehicle corridors, and a flat Extraction LZ.
+      </p>
+
+      <!-- Search / Coordinate Input -->
+      <div class="mt-4 flex flex-col sm:flex-row gap-2">
+        <input
+          id="realmap-input"
+          type="text"
+          placeholder="City, landmark, or lat, lon (e.g. 37.2296, -80.4222)"
+          class="flex-1 px-3 py-2.5 rounded-lg bg-black/50 border border-white/25 text-sm text-white placeholder-white/40 focus:outline-none focus:border-emerald-300"
+        />
+        <button id="btn-realmap-search" class="tactical-btn primary whitespace-nowrap">LOAD AO</button>
+      </div>
+
+      <!-- Curated Tactical Presets -->
+      <div class="mt-4">
+        <div class="text-xs opacity-70 tracking-wider mb-2">CURATED TACTICAL PRESETS</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+          <button class="tactical-btn text-left preset-ao-btn" data-preset="synthetic">
+            <div class="font-bold text-emerald-200">SYNTHETIC VALLEY (DEFAULT)</div>
+            <div class="opacity-70 mt-0.5">Built-in fortified village, bridge &amp; compound (instant offline)</div>
+          </button>
+          <button class="tactical-btn text-left preset-ao-btn" data-lat="37.2296" data-lon="-80.4222" data-name="Blacksburg VA — Drillfield">
+            <div class="font-bold text-emerald-200">BLACKSBURG VA — DRILLFIELD</div>
+            <div class="opacity-70 mt-0.5">Open central LZ surrounded by campus corridors &amp; stone buildings</div>
+          </button>
+          <button class="tactical-btn text-left preset-ao-btn" data-lat="51.4063" data-lon="30.0570" data-name="Pripyat — Central Square">
+            <div class="font-bold text-emerald-200">PRIPYAT — CENTRAL SQUARE</div>
+            <div class="opacity-70 mt-0.5">Iconic COD4-style Soviet apartment blocks &amp; open plaza</div>
+          </button>
+          <button class="tactical-btn text-left preset-ao-btn" data-lat="34.9461" data-lon="69.2650" data-name="Bagram Valley Outskirts">
+            <div class="font-bold text-emerald-200">BAGRAM VALLEY OUTSKIRTS</div>
+            <div class="opacity-70 mt-0.5">Rural compounds, irrigation channels &amp; mountain backdrop</div>
+          </button>
+          <button class="tactical-btn text-left preset-ao-btn" data-lat="33.3500" data-lon="43.7833" data-name="Fallujah Crossroads">
+            <div class="font-bold text-emerald-200">FALLUJAH CROSSROADS</div>
+            <div class="opacity-70 mt-0.5">Dense urban blocks, narrow streets &amp; main highway choke points</div>
+          </button>
+          <button class="tactical-btn text-left preset-ao-btn" data-lat="46.0207" data-lon="7.7491" data-name="Zermatt Alpine Valley">
+            <div class="font-bold text-emerald-200">ZERMATT ALPINE VALLEY</div>
+            <div class="opacity-70 mt-0.5">Steep 3D mountain walls, river canyon &amp; village street grid</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Loading Progress & Status -->
+      <div id="realmap-status-box" class="mt-4 p-3 rounded-lg bg-black/45 border border-white/15 text-xs hidden-ui">
+        <div class="flex items-center justify-between">
+          <span id="realmap-status-text">Initializing geospatial stream...</span>
+          <span id="realmap-status-pct" class="font-bold text-emerald-300">0%</span>
+        </div>
+        <div class="w-full h-1.5 bg-white/10 rounded overflow-hidden mt-2">
+          <div id="realmap-status-bar" class="h-full bg-emerald-300 transition-all duration-200" style="width: 0%"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
