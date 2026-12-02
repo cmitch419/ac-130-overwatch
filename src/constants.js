@@ -1,8 +1,17 @@
 import * as THREE from 'three';
 
 /* =====================================================================
-   1. CONSTANTS, WEAPON BALLISTICS & MAP STATE
+   1. CONSTANTS, RELEASE VERSION, WEAPON BALLISTICS & MAP STATE
    ===================================================================== */
+export const APP_VERSION = '0.5.0';
+
+// Optional free Online Leaderboard config (Google OAuth + Google Sheets via Apps Script).
+// See docs/ONLINE_LEADERBOARD_SETUP.md for the 5-minute $0 setup guide.
+export const LEADERBOARD_CONFIG = {
+  googleClientId: '',
+  appsScriptUrl: ''
+};
+
 export const WEAPONS = [
   {
     id: 0,

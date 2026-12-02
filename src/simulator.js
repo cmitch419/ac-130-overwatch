@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  APP_VERSION,
   WEAPONS,
   DEFAULT_MAP_DATA,
   activeMap,
@@ -12,6 +13,7 @@ import { RealWorldMapLoader } from './mapLoader.js';
 import { FLIR_VERTEX_SHADER, FLIR_FRAGMENT_SHADER } from './flirShader.js';
 import { ThermalAssetLib } from './assets.js';
 import { ArcadeManager } from './arcade.js';
+import { LeaderboardManager } from './leaderboard.js';
 
 /* =====================================================================
    7. MAIN AC-130H SPECTRE SIMULATOR
@@ -27,6 +29,14 @@ export class AC130Simulator {
     this.audio = new TacticalAudio();
     this.assets = new ThermalAssetLib();
     this.arcade = new ArcadeManager(this.audio);
+    this.leaderboard = new LeaderboardManager();
+    this.lbTab = 'personal';
+    this.lbVersionFilter = APP_VERSION;
+    this.lbModeFilter = 'ARCADE';
+    this.lbShowSetup = false;
+    this.prevStateBeforeLeaderboard = 'BRIEFING';
+    this.lastEndedVictory = false;
+    this.onlineSubmittedThisRun = false;
 
     this.state = 'BRIEFING';
     this.prevStateBeforeInspector = 'BRIEFING';
@@ -1034,6 +1044,8 @@ export class AC130Simulator {
     this.lastDangerRadioTime = -10;
     this.stats = { kills: 0, vehKills: 0, roundsFired: 0 };
     this.arcade.reset();
+    this.lastEndedVictory = false;
+    this.onlineSubmittedThisRun = false;
     this.weaponIdx = 0;
     this.weaponCooldowns = [0, 0, 0, 0];
     for (let i = 0; i < 4; i++) {
@@ -2642,7 +2654,26 @@ export class AC130Simulator {
         wasLaunched: false,
         particles: null,
         constraints: null,
-        minConstraints: null
+        minConstraints: null,
+        flight: {
+          active: false,
+          arcDist: 0,
+          peakAlt: 0,
+          airCombo: 0,
+          bestAirCombo: 0,
+          airborneReached: false,
+          touchedGround: false,
+          mult: 1,
+          lastX: 0,
+          lastY: 0,
+          lastZ: 0,
+          committing: false,
+          commitTimer: 0,
+          commitMax: 1.5,
+          finalPts: 0,
+          finalDist: 0,
+          finalAirCombo: 0
+        }
       },
       model,
       ...extra
@@ -4383,6 +4414,43 @@ export class AC130Simulator {
       r.wasLaunched = true;
       this.arcade.awardBonus(unit.pos, 'CORPSE LAUNCH!', 50, 1);
     }
+
+    // Start or chain Air Combo ballistic arc tracker on launched corpses in Arcade Mode
+    if (isPostDeath && this.arcade && this.arcade.enabled && maxUpSpeed > 4.2 && r.flight) {
+      const f = r.flight;
+      const p0 = particles[0];
+      if (f.active && !f.committing) {
+        if (!f.touchedGround) {
+          // Hit again BEFORE touching the ground -> stack AIR COMBO distance multiplier!
+          f.airCombo = (f.airCombo || 1) + 1;
+          f.bestAirCombo = Math.max(f.bestAirCombo || 1, f.airCombo);
+          f.mult = Math.max(f.mult, this.arcade.getMultiplier());
+          this.arcade.announceAirCombo(f.airCombo, f.arcDist);
+        } else {
+          // Re-launched after hitting the ground -> reset current mid-air chain while preserving bestAirCombo & arcDist
+          f.airCombo = 1;
+          f.touchedGround = false;
+          f.airborneReached = false;
+        }
+      } else {
+        f.active = true;
+        f.committing = false;
+        f.commitTimer = 0;
+        f.arcDist = 0;
+        f.peakAlt = 0;
+        f.airCombo = 1;
+        f.bestAirCombo = 1;
+        f.airborneReached = false;
+        f.touchedGround = false;
+        f.mult = this.arcade.getMultiplier();
+        f.finalPts = 0;
+        f.finalDist = 0;
+        f.finalAirCombo = 0;
+      }
+      f.lastX = p0.x;
+      f.lastY = p0.y;
+      f.lastZ = p0.z;
+    }
   }
 
   _stepRagdollVerlet(unit, dt) {
@@ -4701,6 +4769,46 @@ export class AC130Simulator {
       }
       this._stepRagdollVerlet(unit, dt);
       this._poseModelFromRagdoll(unit);
+
+      // Accumulate live 3D ballistic arc distance & track ground-touch for Air Combo
+      const f = r.flight;
+      if (f && f.active && !f.committing && r.particles) {
+        const p0 = r.particles[0];
+        const stepD = Math.hypot(p0.x - f.lastX, p0.y - f.lastY, p0.z - f.lastZ);
+        if (stepD < 15) f.arcDist += stepD;
+        f.lastX = p0.x;
+        f.lastY = p0.y;
+        f.lastZ = p0.z;
+        const alt = Math.max(0, p0.y - this._getGroundHeight(p0.x, p0.z));
+        if (alt > f.peakAlt) f.peakAlt = alt;
+        if (alt > 0.75) f.airborneReached = true;
+        else if (f.airborneReached && alt <= 0.38) f.touchedGround = true;
+
+        if (r.sleeping) {
+          r.wasLaunched = false;
+          const comboToScore = Math.max(f.bestAirCombo || 1, f.airCombo || 1);
+          if (this.arcade && this.arcade.enabled && f.arcDist >= 1.5) {
+            const pts = this.arcade.commitLaunchArc(unit.pos, f.arcDist, comboToScore, f.mult);
+            f.committing = true;
+            f.commitTimer = f.commitMax;
+            f.finalPts = pts;
+            f.finalDist = f.arcDist;
+            f.finalAirCombo = comboToScore;
+          } else {
+            f.active = false;
+          }
+        }
+      } else if (r.sleeping) {
+        r.wasLaunched = false;
+      }
+    }
+
+    if (r.flight && r.flight.committing) {
+      r.flight.commitTimer -= dt;
+      if (r.flight.commitTimer <= 0) {
+        r.flight.committing = false;
+        r.flight.active = false;
+      }
     }
 
     // Gradually cool thermal body heat over 14 seconds toward ambient terrain grey
@@ -5687,6 +5795,37 @@ export class AC130Simulator {
         }
       }
 
+      // Direct mid-air skeet-shoot hit detection against flying ragdolls in Arcade Mode!
+      if (this.arcade.enabled) {
+        let hitAirCorpse = null;
+        const segX = p.pos.x - prevX, segY = p.pos.y - prevY, segZ = p.pos.z - prevZ;
+        const segLenSq = segX * segX + segY * segY + segZ * segZ;
+        for (let k = 0; k < this.enemies.length; k++) {
+          const e = this.enemies[k];
+          if (e.alive || !e.ragdoll || !e.ragdoll.flight || !e.ragdoll.flight.active || e.ragdoll.flight.committing) continue;
+          const alt = e.pos.y - this._getGroundHeight(e.pos.x, e.pos.z);
+          if (alt < 0.75) continue;
+          let t = 0;
+          if (segLenSq > 1e-6) {
+            t = THREE.MathUtils.clamp(((e.pos.x - prevX) * segX + (e.pos.y - prevY) * segY + (e.pos.z - prevZ) * segZ) / segLenSq, 0, 1);
+          }
+          const dx = e.pos.x - (prevX + segX * t);
+          const dy = e.pos.y - (prevY + segY * t);
+          const dz = e.pos.z - (prevZ + segZ * t);
+          if (dx * dx + dy * dy + dz * dz <= 3.0 * 3.0) {
+            hitAirCorpse = e;
+            break;
+          }
+        }
+        if (hitAirCorpse) {
+          const impactPos = hitAirCorpse.pos.clone();
+          this.fxGroup.remove(p.mesh);
+          this.projectiles.splice(i, 1);
+          this._triggerExplosion(impactPos, p.weapon);
+          continue;
+        }
+      }
+
       const gy = getTerrainHeight(p.pos.x, p.pos.z);
       let hitBuilding = false;
       for (let bIdx = 0; bIdx < this.buildings.length; bIdx++) {
@@ -6174,6 +6313,106 @@ export class AC130Simulator {
       }
     }
 
+    // Live Ballistic Arc Corpse Launch Counters + Commit Flash Burst (Arcade Mode)
+    if (this.arcade.enabled) {
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e.alive || !e.ragdoll || !e.ragdoll.flight || !e.ragdoll.flight.active) continue;
+        const f = e.ragdoll.flight;
+        const p3 = new THREE.Vector3(e.pos.x, e.pos.y + 1.4, e.pos.z).project(this.camera);
+        if (p3.z >= 1) continue;
+        const sx = (p3.x * 0.5 + 0.5) * w;
+        const sy = (-p3.y * 0.5 + 0.5) * h;
+
+        ctx.save();
+        if (!f.committing) {
+          // Live tracking counter following the flying corpse along its arc
+          const effCombo = Math.max(f.bestAirCombo || 1, f.airCombo || 1);
+          const livePts = this.arcade.computeLaunchArcPoints(Math.max(0.1, f.arcDist), effCombo, f.mult || 1);
+          const airMult = this.arcade.getAirComboMultiplier(effCombo);
+          const tagY = sy - 34;
+          const col = this.isBlackHot ? '#142018' : (effCombo >= 3 ? '#f97316' : (effCombo === 2 ? '#fb923c' : '#fde047'));
+
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - 4);
+          ctx.lineTo(sx, tagY + 14);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Target diamond on flying corpse
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - 7); ctx.lineTo(sx + 7, sy); ctx.lineTo(sx, sy + 7); ctx.lineTo(sx - 7, sy);
+          ctx.closePath();
+          ctx.stroke();
+
+          const hdr = effCombo >= 2
+            ? `▲ AIR COMBO x${effCombo} (x${airMult.toFixed(2)}) • ${f.arcDist.toFixed(1)}M`
+            : `▲ ARC ${f.arcDist.toFixed(1)}M`;
+          const ptsTxt = `+${livePts.toLocaleString()} PTS`;
+          const boxW = effCombo >= 2 ? 196 : 136;
+
+          ctx.fillStyle = 'rgba(8,14,10,0.80)';
+          ctx.fillRect(sx - boxW * 0.5, tagY - 16, boxW, 30);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.4;
+          ctx.strokeRect(sx - boxW * 0.5, tagY - 16, boxW, 30);
+
+          ctx.textAlign = 'center';
+          ctx.font = 'bold 10px "Share Tech Mono", monospace';
+          ctx.fillStyle = col;
+          ctx.fillText(hdr, sx, tagY - 4);
+          ctx.font = 'bold 12px "Share Tech Mono", monospace';
+          ctx.fillStyle = this.isBlackHot ? '#0a140e' : '#ffffff';
+          ctx.fillText(ptsTxt, sx, tagY + 10);
+        } else {
+          // Score lock-in flash burst right after corpse stops moving!
+          const prog = 1 - Math.max(0, f.commitTimer / f.commitMax);
+          const flashPhase = Math.max(0, 1 - prog / 0.30);
+          const fadeOut = prog > 0.65 ? Math.max(0, 1 - (prog - 0.65) / 0.35) : 1;
+          const riseY = sy - 26 - prog * 40;
+
+          // Expanding bright lock-in ring
+          if (prog < 0.55) {
+            const ringR = 10 + (prog / 0.55) * 44;
+            ctx.globalAlpha = (1 - prog / 0.55) * 0.92;
+            ctx.strokeStyle = flashPhase > 0.3 ? '#ffffff' : '#fde047';
+            ctx.lineWidth = 2.8;
+            ctx.beginPath();
+            ctx.arc(sx, sy, ringR, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          ctx.globalAlpha = fadeOut;
+          const popScale = 1 + flashPhase * 0.30;
+          ctx.translate(sx, riseY);
+          ctx.scale(popScale, popScale);
+
+          const boxW = f.finalAirCombo >= 2 ? 178 : 148;
+          ctx.fillStyle = flashPhase > 0.35 ? 'rgba(255,255,255,0.94)' : 'rgba(14,22,16,0.88)';
+          ctx.fillRect(-boxW * 0.5, -19, boxW, 34);
+          ctx.strokeStyle = flashPhase > 0.35 ? '#ffffff' : (f.finalAirCombo >= 2 ? '#fb923c' : '#fde047');
+          ctx.lineWidth = 2.0;
+          ctx.strokeRect(-boxW * 0.5, -19, boxW, 34);
+
+          ctx.textAlign = 'center';
+          ctx.font = 'bold 13px "Share Tech Mono", monospace';
+          ctx.fillStyle = flashPhase > 0.35 ? '#0b100d' : '#fde047';
+          ctx.fillText(`+${f.finalPts.toLocaleString()} PTS`, 0, -4);
+          ctx.font = 'bold 10px "Share Tech Mono", monospace';
+          ctx.fillStyle = flashPhase > 0.35 ? '#1b2820' : '#a7f3d0';
+          const airMult = this.arcade.getAirComboMultiplier(f.finalAirCombo || 1);
+          const sub = f.finalAirCombo >= 2
+            ? `AIR COMBO x${f.finalAirCombo} (x${airMult.toFixed(2)}) • ${f.finalDist.toFixed(1)}M`
+            : `${f.finalDist.toFixed(1)}M LAUNCH ARC`;
+          ctx.fillText(sub, 0, 10);
+        }
+        ctx.restore();
+      }
+    }
+
     // Arcade Mode floating 3D-projected score & trick popups
     if (this.arcade.enabled && this.arcade.popups.length > 0) {
       ctx.font = 'bold 13px "Share Tech Mono", monospace';
@@ -6231,6 +6470,7 @@ export class AC130Simulator {
     document.getElementById('modal-pause').classList.add('hidden-ui');
     document.getElementById('modal-debrief').classList.add('hidden-ui');
     document.getElementById('modal-realmap').classList.add('hidden-ui');
+    document.getElementById('modal-leaderboard').classList.add('hidden-ui');
     document.getElementById('inspector-hud').classList.add('hidden-ui');
     document.getElementById('hud').classList.remove('hidden-ui');
     document.getElementById('touch-controls').classList.remove('hidden-ui');
@@ -6259,8 +6499,28 @@ export class AC130Simulator {
     this._requestPointerLock();
   }
 
+  _buildRunSnapshot(victory = this.lastEndedVictory) {
+    const mode = this.arcade.enabled ? 'ARCADE' : 'REALISTIC';
+    const baseScore = this.arcade.enabled
+      ? this.arcade.score
+      : (this.stats.kills * 100 + this.stats.vehKills * 250 + (victory ? 500 : 0));
+    return {
+      player: this.leaderboard.getActivePlayerName(),
+      score: baseScore,
+      kills: this.stats.kills,
+      vehKills: this.stats.vehKills,
+      bestStreak: this.arcade.bestStreak,
+      bestLaunchM: this.arcade.bestLaunchM,
+      mode,
+      ao: activeMap.name,
+      version: APP_VERSION,
+      victory
+    };
+  }
+
   _endMission(victory, reason) {
     this.state = 'ENDED';
+    this.lastEndedVictory = !!victory;
     this.isFiring = false;
     this._exitPointerLock();
     this._clearReticle();
@@ -6275,13 +6535,265 @@ export class AC130Simulator {
     document.getElementById('debrief-reason').textContent = reason;
 
     const aliveSquad = this.friendlies.filter((f) => f.alive).length;
+    const snap = this._buildRunSnapshot(victory);
     document.getElementById('stat-kills').textContent = String(this.stats.kills);
     document.getElementById('stat-veh').textContent = String(this.stats.vehKills);
     document.getElementById('stat-squad').textContent = `${aliveSquad}/4`;
     document.getElementById('stat-rounds').textContent = String(this.stats.roundsFired);
+    document.getElementById('stat-score').textContent = snap.score.toLocaleString();
+    document.getElementById('stat-best-streak').textContent = String(snap.bestStreak);
+    document.getElementById('stat-best-launch').textContent = `${snap.bestLaunchM.toFixed(1)}m`;
+
+    // Auto-record completed run on the Personal Leaderboard with release version tag
+    const saved = this.leaderboard.savePersonalScore(snap);
+    const saveNote = document.getElementById('debrief-save-note');
+    if (saveNote) {
+      saveNote.textContent = `SAVED TO PERSONAL RANKS (#${saved.rank}) • ${snap.mode} • v${APP_VERSION}`;
+    }
+
+    const btnSubmitOnline = document.getElementById('btn-debrief-submit-online');
+    if (btnSubmitOnline) {
+      btnSubmitOnline.classList.toggle('hidden-ui', !this.leaderboard.isOnlineConfigured());
+      btnSubmitOnline.disabled = false;
+      btnSubmitOnline.textContent = this.leaderboard.isSignedIn() ? 'SUBMIT ONLINE' : 'SIGN IN TO SUBMIT ONLINE';
+    }
 
     document.getElementById('btn-endless').classList.toggle('hidden-ui', !victory);
     document.getElementById('modal-debrief').classList.remove('hidden-ui');
+  }
+
+  /* -------------------------------------------------------------------
+     LEADERBOARD MODAL (PERSONAL + ONLINE GOOGLE OAUTH / SHEETS)
+     ------------------------------------------------------------------- */
+  _openLeaderboardModal(initialTab = null) {
+    this.audio.init();
+    this.audio.playRelayClick();
+    if (initialTab) this.lbTab = initialTab;
+    this.lbModeFilter = this.arcade.enabled ? 'ARCADE' : 'ALL';
+
+    if (this.state === 'PLAYING') {
+      this.prevStateBeforeLeaderboard = 'PLAYING';
+      this.state = 'PAUSED';
+      this.isFiring = false;
+      this._exitPointerLock();
+      this._clearReticle();
+    } else {
+      this.prevStateBeforeLeaderboard = this.state;
+    }
+
+    const badge = document.getElementById('lb-release-badge');
+    if (badge) badge.textContent = `RELEASE v${APP_VERSION}`;
+    const callsignInput = document.getElementById('lb-callsign-input');
+    if (callsignInput) callsignInput.value = this.leaderboard.callsign;
+    const modeSel = document.getElementById('lb-filter-mode');
+    if (modeSel) modeSel.value = this.lbModeFilter;
+
+    document.getElementById('modal-leaderboard').classList.remove('hidden-ui');
+    this._renderLeaderboardModal();
+
+    if (this.lbTab === 'online' && this.leaderboard.isOnlineConfigured()) {
+      this._refreshOnlineLeaderboard(false);
+    }
+  }
+
+  _closeLeaderboardModal() {
+    document.getElementById('modal-leaderboard').classList.add('hidden-ui');
+    if (this.prevStateBeforeLeaderboard === 'PLAYING') {
+      this._resumeMission();
+    }
+  }
+
+  _setLeaderboardStatus(msg, isError = false) {
+    const el = document.getElementById('lb-status-msg');
+    if (!el) return;
+    if (!msg) {
+      el.classList.add('hidden-ui');
+      el.textContent = '';
+      return;
+    }
+    el.classList.remove('hidden-ui');
+    el.className = `mt-2 text-xs ${isError ? 'text-red-300' : 'text-emerald-300'}`;
+    el.textContent = msg;
+  }
+
+  async _refreshOnlineLeaderboard(force = true) {
+    this._setLeaderboardStatus('Loading verified online scores from Google Sheets...', false);
+    const res = await this.leaderboard.fetchOnlineScores(force);
+    if (!res.configured) {
+      this._setLeaderboardStatus('', false);
+    } else if (!res.ok) {
+      this._setLeaderboardStatus(res.error || 'Could not load online scores.', true);
+    } else {
+      this._setLeaderboardStatus('', false);
+    }
+    this._renderLeaderboardModal();
+  }
+
+  async _submitCurrentRunOnline() {
+    if (!this.leaderboard.isOnlineConfigured()) {
+      this.lbTab = 'online';
+      this.lbShowSetup = true;
+      this._renderLeaderboardModal();
+      this._setLeaderboardStatus('Configure your free Google OAuth Client ID + Apps Script URL first.', true);
+      return;
+    }
+    if (!this.leaderboard.isSignedIn()) {
+      this.lbTab = 'online';
+      this._renderLeaderboardModal();
+      this._setLeaderboardStatus('Click "Sign in with Google" above to submit verified online scores.', true);
+      return;
+    }
+    const snap = this._buildRunSnapshot();
+    this._setLeaderboardStatus('Verifying Google OAuth token & posting score...', false);
+    const res = await this.leaderboard.submitOnlineScore(snap);
+    if (res.ok) {
+      this.onlineSubmittedThisRun = true;
+      this.audio.playScoreCommit();
+      this._setLeaderboardStatus(
+        `Submitted to Online Leaderboard${res.rank ? ` (Rank #${res.rank})` : ''} • v${APP_VERSION}!`,
+        false
+      );
+      const saveNote = document.getElementById('debrief-save-note');
+      if (saveNote) saveNote.textContent = `ONLINE SCORE VERIFIED${res.rank ? ` (#${res.rank})` : ''} • v${APP_VERSION}`;
+    } else {
+      this._setLeaderboardStatus(res.error || 'Online submission failed.', true);
+    }
+    this._renderLeaderboardModal();
+  }
+
+  _renderLeaderboardModal() {
+    const isOnline = this.lbTab === 'online';
+    const tabPersonal = document.getElementById('lb-tab-personal');
+    const tabOnline = document.getElementById('lb-tab-online');
+    if (tabPersonal) tabPersonal.classList.toggle('active', !isOnline);
+    if (tabOnline) tabOnline.classList.toggle('active', isOnline);
+
+    document.getElementById('lb-personal-controls')?.classList.toggle('hidden-ui', isOnline);
+    document.getElementById('lb-online-controls')?.classList.toggle('hidden-ui', !isOnline);
+    document.getElementById('lb-online-auth-bar')?.classList.toggle('hidden-ui', !isOnline);
+
+    const needsSetup = isOnline && (!this.leaderboard.isOnlineConfigured() || this.lbShowSetup);
+    document.getElementById('lb-online-setup')?.classList.toggle('hidden-ui', !needsSetup);
+    if (needsSetup) {
+      const cIn = document.getElementById('lb-cfg-client-id');
+      const uIn = document.getElementById('lb-cfg-script-url');
+      if (cIn && !cIn.value) cIn.value = this.leaderboard.config.googleClientId;
+      if (uIn && !uIn.value) uIn.value = this.leaderboard.config.appsScriptUrl;
+    }
+
+    // Online Google Auth bar state
+    if (isOnline) {
+      const signedIn = this.leaderboard.isSignedIn();
+      document.getElementById('lb-auth-signed-out')?.classList.toggle('hidden-ui', signedIn);
+      document.getElementById('lb-auth-signed-in')?.classList.toggle('hidden-ui', !signedIn);
+      if (signedIn && this.leaderboard.user) {
+        const nameEl = document.getElementById('lb-user-name');
+        const avEl = document.getElementById('lb-user-avatar');
+        if (nameEl) nameEl.textContent = this.leaderboard.user.name;
+        if (avEl) {
+          if (this.leaderboard.user.picture) {
+            avEl.src = this.leaderboard.user.picture;
+            avEl.classList.remove('hidden-ui');
+          } else {
+            avEl.classList.add('hidden-ui');
+          }
+        }
+      } else {
+        const slot = document.getElementById('lb-google-btn-slot');
+        const hint = document.getElementById('lb-auth-hint');
+        if (this.leaderboard.isGoogleAuthConfigured()) {
+          if (hint) hint.textContent = 'Sign in with Google to submit verified scores.';
+          if (slot && slot.children.length === 0) {
+            this.leaderboard.renderGoogleSignInButton(slot, () => {
+              this._setLeaderboardStatus(`Signed in as ${this.leaderboard.getActivePlayerName()}.`, false);
+              this._renderLeaderboardModal();
+            });
+          }
+        } else if (hint) {
+          hint.textContent = 'Add your free Google OAuth Client ID in Setup (or src/constants.js) to enable Sign-In.';
+        }
+      }
+    }
+
+    // Populate Release Version filter dropdown dynamically from current + historical saved versions
+    const verSel = document.getElementById('lb-filter-version');
+    if (verSel) {
+      const versions = this.leaderboard.getKnownVersions(this.lbTab);
+      const prevVal = this.lbVersionFilter;
+      verSel.innerHTML = '';
+      const addOpt = (val, label) => {
+        const o = document.createElement('option');
+        o.value = val;
+        o.textContent = label;
+        verSel.appendChild(o);
+      };
+      addOpt(APP_VERSION, `v${APP_VERSION} (CURRENT)`);
+      addOpt('ALL', 'ALL VERSIONS');
+      for (const v of versions) {
+        if (v !== APP_VERSION) addOpt(v, `v${v}`);
+      }
+      if ([...verSel.options].some((o) => o.value === prevVal)) {
+        verSel.value = prevVal;
+      } else {
+        this.lbVersionFilter = APP_VERSION;
+        verSel.value = APP_VERSION;
+      }
+    }
+
+    // Update current run summary bar
+    const snap = this._buildRunSnapshot();
+    const sumEl = document.getElementById('lb-current-run-summary');
+    if (sumEl) {
+      sumEl.textContent = `CURRENT RUN (${snap.mode} • v${APP_VERSION}): ${snap.score.toLocaleString()} PTS • ${snap.kills} KIA • ${snap.bestLaunchM.toFixed(1)}M ARC`;
+    }
+
+    // Render leaderboard rows
+    const tbody = document.getElementById('lb-table-body');
+    if (!tbody) return;
+    const filters = { version: this.lbVersionFilter, mode: this.lbModeFilter };
+    const rows = isOnline
+      ? this.leaderboard.getOnlineScores(filters)
+      : this.leaderboard.getPersonalScores(filters);
+
+    if (isOnline && !this.leaderboard.isOnlineConfigured()) {
+      tbody.innerHTML = `<tr><td colspan="9" class="py-8 px-4 text-center opacity-70 font-sans">Online Leaderboard not connected yet. Follow the free setup panel above to link your Google Sheet + Google OAuth Client ID.</td></tr>`;
+      return;
+    }
+    if (isOnline && this.leaderboard.onlineLoading && rows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="9" class="py-8 px-4 text-center text-emerald-300">Querying Google Sheets leaderboard...</td></tr>`;
+      return;
+    }
+    if (rows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="9" class="py-8 px-4 text-center opacity-65 font-sans">No scores recorded for ${this.lbVersionFilter === 'ALL' ? 'any version' : `v${this.lbVersionFilter}`} (${this.lbModeFilter}) yet. Finish a mission or click SAVE PERSONAL / SUBMIT ONLINE above!</td></tr>`;
+      return;
+    }
+
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const activeName = this.leaderboard.getActivePlayerName();
+
+    tbody.innerHTML = rows.slice(0, 100).map((r, idx) => {
+      const rank = idx + 1;
+      const isMe = r.player === activeName;
+      const dStr = r.date ? new Date(r.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '-';
+      const rankStyle = rank === 1 ? 'text-amber-300 font-bold' : (rank <= 3 ? 'text-emerald-300 font-bold' : 'opacity-75');
+      const verBadge = r.version === APP_VERSION
+        ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-200 text-[10px]">v${esc(r.version)}</span>`
+        : `<span class="px-1.5 py-0.5 rounded bg-white/10 opacity-75 text-[10px]">v${esc(r.version)}</span>`;
+      const avatarHtml = r.avatar
+        ? `<img src="${esc(r.avatar)}" alt="" class="w-4 h-4 rounded-full inline-block mr-1.5 align-middle" />`
+        : '';
+      return `<tr class="${isMe ? 'bg-emerald-500/10' : 'hover:bg-white/5'}">
+        <td class="py-2 px-2.5 ${rankStyle}">#${rank}</td>
+        <td class="py-2 px-2 font-bold whitespace-nowrap">${avatarHtml}${esc(r.player)}</td>
+        <td class="py-2 px-2 text-right font-bold text-amber-200">${r.score.toLocaleString()}</td>
+        <td class="py-2 px-2 text-right">${r.kills}</td>
+        <td class="py-2 px-2 text-right opacity-85">${r.bestStreak}</td>
+        <td class="py-2 px-2 text-right opacity-85">${r.bestLaunchM ? `${r.bestLaunchM.toFixed(1)}m` : '-'}</td>
+        <td class="py-2 px-2 hidden sm:table-cell opacity-75 truncate max-w-[130px]">${esc(r.ao)}</td>
+        <td class="py-2 px-2 text-center">${verBadge}</td>
+        <td class="py-2 px-2.5 text-right hidden md:table-cell opacity-65 whitespace-nowrap">${esc(dStr)}</td>
+      </tr>`;
+    }).join('');
   }
 
   _continueEndless() {
@@ -6496,6 +7008,12 @@ export class AC130Simulator {
         this._clearSquadWaypoint(false);
       } else if (e.code === 'KeyX') {
         this._toggleArcadeMode();
+      } else if (e.code === 'KeyL') {
+        if (!document.getElementById('modal-leaderboard').classList.contains('hidden-ui')) {
+          this._closeLeaderboardModal();
+        } else {
+          this._openLeaderboardModal();
+        }
       } else if (e.code === 'KeyM') {
         this._toggleInspector();
       } else if (e.code === 'KeyG') {
@@ -6505,7 +7023,11 @@ export class AC130Simulator {
           this._openRealMapModal();
         }
       } else if (e.code === 'KeyP' || e.code === 'Escape') {
-        if (this.state === 'PLAYING') this._pauseMission();
+        if (!document.getElementById('modal-leaderboard').classList.contains('hidden-ui')) {
+          this._closeLeaderboardModal();
+        } else if (!document.getElementById('modal-realmap').classList.contains('hidden-ui')) {
+          this._closeRealMapModal();
+        } else if (this.state === 'PLAYING') this._pauseMission();
         else if (this.state === 'PAUSED') this._resumeMission();
         else if (this.state === 'INSPECTOR') this._toggleInspector();
       } else if (e.code === 'Space' && this.state === 'PLAYING') {
@@ -6655,6 +7177,82 @@ export class AC130Simulator {
     document.getElementById('btn-pause-realmap').addEventListener('click', () => this._openRealMapModal());
     document.getElementById('btn-debrief-realmap').addEventListener('click', () => this._openRealMapModal());
     document.getElementById('btn-realmap-close').addEventListener('click', () => this._closeRealMapModal());
+
+    // Leaderboard modal open/close, tabs, filters, Google OAuth & score submission
+    ['btn-leaderboard', 'btn-brief-leaderboard', 'btn-pause-leaderboard', 'btn-debrief-leaderboard'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('click', () => this._openLeaderboardModal());
+    });
+    document.getElementById('btn-lb-close')?.addEventListener('click', () => this._closeLeaderboardModal());
+    document.getElementById('btn-debrief-submit-online')?.addEventListener('click', () => {
+      this._openLeaderboardModal('online');
+      if (this.leaderboard.isSignedIn()) this._submitCurrentRunOnline();
+    });
+
+    document.querySelectorAll('.lb-tab').forEach((tabBtn) => {
+      tabBtn.addEventListener('click', () => {
+        this.audio.playRelayClick();
+        this.lbTab = tabBtn.dataset.lbTab || 'personal';
+        this._setLeaderboardStatus('', false);
+        this._renderLeaderboardModal();
+        if (this.lbTab === 'online' && this.leaderboard.isOnlineConfigured()) {
+          this._refreshOnlineLeaderboard(false);
+        }
+      });
+    });
+
+    document.getElementById('lb-filter-version')?.addEventListener('change', (e) => {
+      this.lbVersionFilter = e.target.value;
+      this._renderLeaderboardModal();
+    });
+    document.getElementById('lb-filter-mode')?.addEventListener('change', (e) => {
+      this.lbModeFilter = e.target.value;
+      this._renderLeaderboardModal();
+    });
+    document.getElementById('lb-callsign-input')?.addEventListener('change', (e) => {
+      this.leaderboard.setCallsign(e.target.value);
+      this._renderLeaderboardModal();
+    });
+    document.getElementById('btn-lb-clear-personal')?.addEventListener('click', () => {
+      this.leaderboard.clearPersonalScores();
+      this._setLeaderboardStatus('Personal leaderboard cleared.', false);
+      this._renderLeaderboardModal();
+    });
+    document.getElementById('btn-lb-refresh-online')?.addEventListener('click', () => {
+      this._refreshOnlineLeaderboard(true);
+    });
+    document.getElementById('btn-lb-toggle-setup')?.addEventListener('click', () => {
+      this.lbShowSetup = !this.lbShowSetup;
+      this._renderLeaderboardModal();
+    });
+    document.getElementById('btn-lb-save-cfg')?.addEventListener('click', () => {
+      const cid = document.getElementById('lb-cfg-client-id')?.value || '';
+      const url = document.getElementById('lb-cfg-script-url')?.value || '';
+      this.leaderboard.saveOnlineConfig(cid, url);
+      this.lbShowSetup = false;
+      const slot = document.getElementById('lb-google-btn-slot');
+      if (slot) slot.innerHTML = '';
+      this._renderLeaderboardModal();
+      if (this.leaderboard.isOnlineConfigured()) {
+        this._refreshOnlineLeaderboard(true);
+      }
+    });
+    document.getElementById('btn-lb-signout')?.addEventListener('click', () => {
+      this.leaderboard.signOut();
+      const slot = document.getElementById('lb-google-btn-slot');
+      if (slot) slot.innerHTML = '';
+      this._setLeaderboardStatus('Signed out of Google.', false);
+      this._renderLeaderboardModal();
+    });
+    document.getElementById('btn-lb-save-current')?.addEventListener('click', () => {
+      const snap = this._buildRunSnapshot();
+      const saved = this.leaderboard.savePersonalScore(snap);
+      this.audio.playScoreCommit();
+      this._setLeaderboardStatus(`Saved to Personal Leaderboard (Rank #${saved.rank}) • v${APP_VERSION}!`, false);
+      this._renderLeaderboardModal();
+    });
+    document.getElementById('btn-lb-submit-current')?.addEventListener('click', () => {
+      this._submitCurrentRunOnline();
+    });
 
     for (let i = 0; i < 4; i++) {
       const btn = document.getElementById(`btn-wpn-${i}`);

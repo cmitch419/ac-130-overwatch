@@ -244,6 +244,26 @@ export class TacticalAudio {
     });
   }
 
+  playScoreCommit() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    // Crisp ascending lock-in / register chime when a ballistic arc bonus commits
+    const notes = [659.25, 880.0, 1318.51];
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const start = t + idx * 0.045;
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.15, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(start);
+      osc.stop(start + 0.24);
+    });
+  }
+
   playBuildingCollapse() {
     if (!this.ctx || this.muted) return;
     const t = this.ctx.currentTime;

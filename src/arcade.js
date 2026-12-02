@@ -14,6 +14,7 @@ export class ArcadeManager {
     this.score = 0;
     this.streak = 0;
     this.bestStreak = 0;
+    this.bestLaunchM = 0;
     this.comboCount = 0;
     this.comboTimer = 0;
     this.calloutTimer = 0;
@@ -186,6 +187,62 @@ export class ArcadeManager {
     if (!silent && this.audio && typeof this.audio.playArcadeStinger === 'function') {
       this.audio.playArcadeStinger(tier);
     }
+  }
+
+  getAirComboMultiplier(airCombo = 1) {
+    if (airCombo <= 1) return 1.0;
+    if (airCombo === 2) return 1.75;
+    if (airCombo === 3) return 2.75;
+    if (airCombo === 4) return 4.0;
+    return 4.0 + (airCombo - 4) * 1.5;
+  }
+
+  computeLaunchArcPoints(arcDistM, airCombo = 1, mult = 1) {
+    const airMult = this.getAirComboMultiplier(airCombo);
+    return Math.max(10, Math.round(arcDistM * 10 * airMult * mult));
+  }
+
+  announceAirCombo(airCombo, arcDistM) {
+    if (!this.enabled || airCombo < 2) return;
+    const airMult = this.getAirComboMultiplier(airCombo);
+    const title =
+      airCombo >= 5 ? `AIR COMBO x${airCombo} — ORBITAL JUGGLE!` :
+      airCombo === 4 ? `AIR COMBO x4 — SKEET SHOOT!` :
+      airCombo === 3 ? `AIR COMBO x3 — KEEP IT UP!` :
+      `AIR COMBO x2!`;
+    this.showCallout(
+      title,
+      `x${airMult.toFixed(2)} DISTANCE MULT // ${arcDistM.toFixed(1)}M SO FAR`,
+      Math.min(3, airCombo)
+    );
+  }
+
+  commitLaunchArc(worldPos, arcDistM, airCombo = 1, mult = 1) {
+    if (!this.enabled || arcDistM < 1.5) return 0;
+    const pts = this.computeLaunchArcPoints(arcDistM, airCombo, mult);
+    const airMult = this.getAirComboMultiplier(airCombo);
+    this.score += pts;
+    if (arcDistM > this.bestLaunchM) this.bestLaunchM = arcDistM;
+    if (this.audio && typeof this.audio.playScoreCommit === 'function') {
+      this.audio.playScoreCommit();
+    }
+    if (airCombo >= 2) {
+      this.showCallout(
+        `AIR COMBO x${airCombo}! ${arcDistM.toFixed(1)}M`,
+        `x${airMult.toFixed(2)} ARC MULT // +${pts.toLocaleString()} PTS`,
+        3,
+        true
+      );
+    } else if (arcDistM >= 22) {
+      this.showCallout(
+        `LONG-RANGE LAUNCH! ${arcDistM.toFixed(1)}M`,
+        `BALLISTIC ARC BONUS // +${pts.toLocaleString()} PTS`,
+        2,
+        true
+      );
+    }
+    this._syncHUD();
+    return pts;
   }
 
   awardBonus(worldPos, label, basePts, tier = 1) {

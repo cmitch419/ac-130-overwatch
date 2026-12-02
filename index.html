@@ -257,6 +257,34 @@
       background: rgba(255, 224, 150, 0.85);
     }
 
+    .lb-tab {
+      flex: 1;
+      padding: 0.58rem 0.9rem;
+      font-family: 'Share Tech Mono', monospace;
+      font-size: 0.82rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      border-radius: 7px;
+      border: 1px solid rgba(210, 238, 220, 0.25);
+      background: rgba(255, 255, 255, 0.04);
+      color: rgba(230, 244, 234, 0.72);
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+
+    .lb-tab:hover {
+      border-color: rgba(167, 243, 208, 0.65);
+      color: #eef6f0;
+    }
+
+    .lb-tab.active {
+      background: rgba(167, 243, 208, 0.18);
+      border-color: rgba(167, 243, 208, 0.92);
+      color: #d1fae5;
+      font-weight: 700;
+      box-shadow: 0 0 12px rgba(167, 243, 208, 0.18);
+    }
+
     .hidden-ui {
       display: none !important;
     }
@@ -355,6 +383,7 @@
           <button id="btn-set-wp" class="hud-btn" title="Order Alpha Team to Crosshair [E / Middle-Click]">SET WP [E]</button>
           <button id="btn-auto-obj" class="hud-btn active" title="Resume Active Phase Objective [R]">AUTO OBJ [R]</button>
           <button id="btn-arcade" class="hud-btn" title="Toggle Arcade Mode [X]">ARCADE: OFF [X]</button>
+          <button id="btn-leaderboard" class="hud-btn" title="Open Personal & Online Leaderboard [L]">RANKS [L]</button>
           <button id="btn-polarity" class="hud-btn" title="Toggle WHOT/BHOT [Tab / Right-Click]">WHOT/BHOT [TAB]</button>
           <button id="btn-realmap" class="hud-btn" title="Load Real-World 3D Map [G]">REAL MAP [G]</button>
           <button id="btn-inspector" class="hud-btn" title="3D Model Recon Inspector [M]">RECON [M]</button>
@@ -389,11 +418,11 @@
     </div>
 
     <!-- Arcade Multikill / Streak / Trick Callout Banner -->
-    <div id="arcade-callout" class="fixed top-36 left-1/2 -translate-x-1/2 pointer-events-none text-center hidden-ui z-20">
-      <div id="arcade-callout-title" class="px-5 py-1.5 rounded-lg border border-amber-300/80 bg-black/80 text-amber-200 text-lg sm:text-2xl font-bold tracking-[0.18em] shadow-xl">
+    <div id="arcade-callout" class="fixed top-28 sm:top-32 left-1/2 -translate-x-1/2 pointer-events-none text-center hidden-ui z-20 max-w-[94vw]">
+      <div id="arcade-callout-title" class="px-7 py-2.5 rounded-xl border-2 border-amber-300/90 bg-black/85 text-amber-200 text-2xl sm:text-4xl md:text-5xl font-bold tracking-[0.16em] shadow-2xl whitespace-nowrap">
         TRIPLE KILL!
       </div>
-      <div id="arcade-callout-sub" class="mt-1 text-xs tracking-[0.16em] text-emerald-200 font-bold">
+      <div id="arcade-callout-sub" class="inline-block mt-2 px-4 py-1 rounded-md bg-black/80 border border-emerald-300/40 text-sm sm:text-lg tracking-[0.18em] text-emerald-200 font-bold shadow-lg">
         +450 PTS // COMBO x2.0
       </div>
     </div>
@@ -435,7 +464,7 @@
         <div><span class="font-bold">MOUSE / WASD</span> Slew Optics &nbsp;|&nbsp; <span class="font-bold">LMB / SPACE</span> Fire</div>
         <div><span class="font-bold">1-4 / F / WHEEL</span> Weapon &nbsp;|&nbsp; <span class="font-bold">TAB / RMB</span> WHOT/BHOT</div>
         <div><span class="font-bold">E / MMB</span> Squad Waypoint &nbsp;|&nbsp; <span class="font-bold">R</span> Auto Objective</div>
-        <div><span class="font-bold">X</span> Arcade Mode &nbsp;|&nbsp; <span class="font-bold">G</span> Real Map &nbsp;|&nbsp; <span class="font-bold">M</span> Recon &nbsp;|&nbsp; <span class="font-bold">P</span> Pause</div>
+        <div><span class="font-bold">X</span> Arcade &nbsp;|&nbsp; <span class="font-bold">L</span> Ranks &nbsp;|&nbsp; <span class="font-bold">G</span> Real Map &nbsp;|&nbsp; <span class="font-bold">M</span> Recon &nbsp;|&nbsp; <span class="font-bold">P</span> Pause</div>
       </div>
     </div>
   </div>
@@ -516,6 +545,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2.5 mt-6">
         <div class="flex flex-wrap gap-2">
           <button id="btn-brief-arcade" class="tactical-btn">MODE: REALISTIC [X]</button>
+          <button id="btn-brief-leaderboard" class="tactical-btn">LEADERBOARD [L]</button>
           <button id="btn-brief-realmap" class="tactical-btn">REAL-WORLD 3D MAP [G]</button>
           <button id="btn-brief-inspector" class="tactical-btn">MODEL INSPECTOR [M]</button>
         </div>
@@ -533,6 +563,7 @@
       <div class="flex flex-col gap-2.5 mt-6">
         <button id="btn-resume" class="tactical-btn primary">RESUME OVERWATCH</button>
         <button id="btn-pause-arcade" class="tactical-btn">ARCADE MODE: OFF [X]</button>
+        <button id="btn-pause-leaderboard" class="tactical-btn">LEADERBOARD [L]</button>
         <button id="btn-pause-realmap" class="tactical-btn">CHANGE AO / REAL-WORLD MAP [G]</button>
         <button id="btn-pause-inspector" class="tactical-btn">MODEL INSPECTOR [M]</button>
         <button id="btn-restart" class="tactical-btn">RESTART CURRENT AO</button>
@@ -566,10 +597,149 @@
         </div>
       </div>
 
-      <div class="flex flex-wrap justify-end gap-2 mt-6">
+      <div id="debrief-arcade-row" class="grid grid-cols-3 gap-2 mt-2.5 text-center text-xs">
+        <div class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-400/30">
+          <div class="opacity-75 text-amber-200">ARCADE SCORE</div>
+          <div id="stat-score" class="text-lg font-bold text-amber-200 mt-0.5">0</div>
+        </div>
+        <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
+          <div class="opacity-70">BEST STREAK</div>
+          <div id="stat-best-streak" class="text-lg font-bold mt-0.5">0</div>
+        </div>
+        <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
+          <div class="opacity-70">MAX LAUNCH ARC</div>
+          <div id="stat-best-launch" class="text-lg font-bold mt-0.5">0.0m</div>
+        </div>
+      </div>
+      <div id="debrief-save-note" class="mt-2.5 text-[11px] text-emerald-300/90 text-center"></div>
+
+      <div class="flex flex-wrap justify-end gap-2 mt-5">
+        <button id="btn-debrief-leaderboard" class="tactical-btn">LEADERBOARD [L]</button>
+        <button id="btn-debrief-submit-online" class="tactical-btn hidden-ui">SUBMIT ONLINE</button>
         <button id="btn-debrief-realmap" class="tactical-btn">LOAD REAL-WORLD AO [G]</button>
         <button id="btn-endless" class="tactical-btn">ENDLESS OVERWATCH</button>
         <button id="btn-debrief-restart" class="tactical-btn primary">REPLAY MISSION</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tabbed Personal & Online Leaderboard Modal -->
+  <div id="modal-leaderboard" class="modal-backdrop hidden-ui">
+    <div class="modal-card p-5 sm:p-6 max-w-3xl">
+      <div class="flex items-center justify-between border-b border-white/15 pb-3">
+        <div>
+          <div class="text-xs tracking-[0.2em] text-emerald-300">
+            SPECTRE COMBAT RECORDS // <span id="lb-release-badge">RELEASE v0.5.0</span>
+          </div>
+          <h2 class="text-xl font-bold tracking-wider mt-0.5">OVERWATCH LEADERBOARD</h2>
+        </div>
+        <button id="btn-lb-close" class="tactical-btn py-1 px-3 text-xs">CLOSE [L]</button>
+      </div>
+
+      <!-- Top Tabs: Personal vs Online -->
+      <div class="flex gap-2 mt-4">
+        <button id="lb-tab-personal" class="lb-tab active" data-lb-tab="personal">PERSONAL</button>
+        <button id="lb-tab-online" class="lb-tab" data-lb-tab="online">ONLINE (GOOGLE)</button>
+      </div>
+
+      <!-- Filters: Release Version & Game Mode -->
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="flex items-center gap-1.5 opacity-85">
+            <span>VERSION:</span>
+            <select id="lb-filter-version" class="px-2 py-1 rounded bg-black/60 border border-white/25 text-emerald-200 text-xs focus:outline-none focus:border-emerald-300"></select>
+          </label>
+          <label class="flex items-center gap-1.5 opacity-85">
+            <span>MODE:</span>
+            <select id="lb-filter-mode" class="px-2 py-1 rounded bg-black/60 border border-white/25 text-emerald-200 text-xs focus:outline-none focus:border-emerald-300">
+              <option value="ARCADE">ARCADE</option>
+              <option value="REALISTIC">REALISTIC</option>
+              <option value="ALL">ALL MODES</option>
+            </select>
+          </label>
+        </div>
+
+        <!-- Personal Callsign / Clear Controls -->
+        <div id="lb-personal-controls" class="flex items-center gap-1.5">
+          <input
+            id="lb-callsign-input"
+            type="text"
+            maxlength="24"
+            placeholder="Callsign"
+            class="w-32 px-2 py-1 rounded bg-black/60 border border-white/25 text-xs text-white focus:outline-none focus:border-emerald-300"
+          />
+          <button id="btn-lb-clear-personal" class="tactical-btn py-1 px-2.5 text-[11px] opacity-80">CLEAR</button>
+        </div>
+
+        <!-- Online Refresh / Setup Controls -->
+        <div id="lb-online-controls" class="hidden-ui flex items-center gap-1.5">
+          <button id="btn-lb-refresh-online" class="tactical-btn py-1 px-2.5 text-[11px]">REFRESH</button>
+          <button id="btn-lb-toggle-setup" class="tactical-btn py-1 px-2.5 text-[11px]">SETUP</button>
+        </div>
+      </div>
+
+      <!-- Online Tab: Google OAuth Bar -->
+      <div id="lb-online-auth-bar" class="hidden-ui mt-3 p-3 rounded-lg bg-white/5 border border-white/15 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div id="lb-auth-signed-out" class="flex flex-wrap items-center gap-3">
+          <div id="lb-google-btn-slot"></div>
+          <span id="lb-auth-hint" class="opacity-75 font-sans">Sign in with Google to submit verified scores to the Online Sheet.</span>
+        </div>
+        <div id="lb-auth-signed-in" class="hidden-ui flex items-center justify-between w-full gap-3">
+          <div class="flex items-center gap-2.5">
+            <img id="lb-user-avatar" src="" alt="" class="w-7 h-7 rounded-full border border-emerald-300/60 hidden-ui" />
+            <div>
+              <div class="text-[10px] opacity-70 tracking-wider">GOOGLE VERIFIED PILOT</div>
+              <div id="lb-user-name" class="font-bold text-emerald-200"></div>
+            </div>
+          </div>
+          <button id="btn-lb-signout" class="tactical-btn py-1 px-2.5 text-[11px]">SIGN OUT</button>
+        </div>
+      </div>
+
+      <!-- Online Setup Drawer (shown if unconfigured or when SETUP clicked) -->
+      <div id="lb-online-setup" class="hidden-ui mt-3 p-3.5 rounded-lg bg-black/55 border border-amber-400/35 text-xs space-y-2.5">
+        <div class="font-bold text-amber-200 tracking-wider">FREE GOOGLE OAUTH + GOOGLE SHEETS SETUP ($0)</div>
+        <p class="opacity-80 font-sans leading-relaxed">
+          Deploy the included <code>google-apps-script/Code.gs</code> to a free Google Sheet and create a free Google OAuth Client ID (see <code>docs/ONLINE_LEADERBOARD_SETUP.md</code>). Paste them into <code>src/constants.js</code> for production—or test them live here:
+        </p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <input id="lb-cfg-client-id" type="text" placeholder="Google OAuth Client ID (*.apps.googleusercontent.com)" class="px-2.5 py-1.5 rounded bg-black/60 border border-white/25 text-xs text-white focus:outline-none focus:border-emerald-300" />
+          <input id="lb-cfg-script-url" type="text" placeholder="Google Apps Script Web App URL (https://script.google.com/.../exec)" class="px-2.5 py-1.5 rounded bg-black/60 border border-white/25 text-xs text-white focus:outline-none focus:border-emerald-300" />
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <span id="lb-cfg-status" class="text-[11px] text-emerald-300"></span>
+          <button id="btn-lb-save-cfg" class="tactical-btn primary py-1 px-3 text-xs">SAVE &amp; CONNECT</button>
+        </div>
+      </div>
+
+      <!-- Current Run Snapshot + One-Click Save / Submit Bar -->
+      <div id="lb-current-run-bar" class="mt-3 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-400/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div id="lb-current-run-summary" class="font-mono text-emerald-100">CURRENT RUN: 0 PTS • 0 KILLS</div>
+        <div class="flex items-center gap-1.5">
+          <button id="btn-lb-save-current" class="tactical-btn py-1 px-2.5 text-[11px]">SAVE PERSONAL</button>
+          <button id="btn-lb-submit-current" class="tactical-btn primary py-1 px-2.5 text-[11px]">SUBMIT ONLINE</button>
+        </div>
+      </div>
+      <div id="lb-status-msg" class="mt-2 text-xs text-amber-200 hidden-ui"></div>
+
+      <!-- Scores Table -->
+      <div class="mt-3 max-h-[42vh] overflow-y-auto rounded-lg border border-white/15 bg-black/45">
+        <table class="w-full text-left text-xs border-collapse">
+          <thead class="sticky top-0 bg-[#101814] text-emerald-300/90 border-b border-white/15 text-[11px]">
+            <tr>
+              <th class="py-2 px-2.5">#</th>
+              <th class="py-2 px-2">PILOT</th>
+              <th class="py-2 px-2 text-right">SCORE</th>
+              <th class="py-2 px-2 text-right">KIA</th>
+              <th class="py-2 px-2 text-right">STRK</th>
+              <th class="py-2 px-2 text-right">MAX ARC</th>
+              <th class="py-2 px-2 hidden sm:table-cell">AO</th>
+              <th class="py-2 px-2 text-center">VER</th>
+              <th class="py-2 px-2.5 text-right hidden md:table-cell">DATE</th>
+            </tr>
+          </thead>
+          <tbody id="lb-table-body" class="divide-y divide-white/10"></tbody>
+        </table>
       </div>
     </div>
   </div>
