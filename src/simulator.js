@@ -2555,23 +2555,15 @@ export class AC130Simulator {
       panicState: 'NORMAL', // NORMAL | FLINCH | PRONE_COVER | FLEE | CROUCH_PINNED
       panicTimer: 0,
       panicDir: new THREE.Vector2(1, 0),
-      // Articulated Ragdoll Physics State
+      // Articulated 16-Particle Verlet PBD Ragdoll State (initialized on death)
       ragdoll: {
-        rx: 0, ry: 0, rz: 0,
-        wx: 0, wy: 0, wz: 0,
+        active: false,
         sleeping: false,
+        sleepTimer: 0,
         wasLaunched: false,
-        lLegHip: 0, lLegVel: 0,
-        rLegHip: 0, rLegVel: 0,
-        lKnee: 0, lKneeVel: 0,
-        rKnee: 0, rKneeVel: 0,
-        lArmSh: -1.0, lArmVel: 0,
-        rArmSh: -1.0, rArmVel: 0,
-        lElbow: -0.45, lElbowVel: 0,
-        rElbow: -0.55, rElbowVel: 0,
-        torsoPitch: 0, torsoVel: 0,
-        headPitch: 0, headPitchVel: 0,
-        headYaw: 0, headYawVel: 0
+        particles: null,
+        constraints: null,
+        minConstraints: null
       },
       model,
       ...extra
@@ -4054,44 +4046,526 @@ export class AC130Simulator {
     u.model.muzzleFlash.material.opacity = u.flashTimer > 0 ? 0.92 : 0;
   }
 
-  _applyRagdollImpulse(unit, blastOrigin, blastPower = 35, isPostDeath = false) {
-    const away = unit.pos.clone().sub(blastOrigin);
-    const horizDist = Math.hypot(away.x, away.z);
-    away.y = 0;
-    if (horizDist > 0.05) away.divideScalar(horizDist);
-    else away.set(Math.cos(Math.random() * 6.28), 0, Math.sin(Math.random() * 6.28));
+  /* -------------------------------------------------------------------
+     16-PARTICLE VERLET PBD ARTICULATED RAGDOLL PHYSICS
+     ------------------------------------------------------------------- */
+  _ensureRagdollScratch() {
+    if (!this._ragScratch) {
+      this._ragScratch = {
+        v0: new THREE.Vector3(),
+        v1: new THREE.Vector3(),
+        v2: new THREE.Vector3(),
+        v3: new THREE.Vector3(),
+        up: new THREE.Vector3(),
+        right: new THREE.Vector3(),
+        fwd: new THREE.Vector3(),
+        tmpPos: new THREE.Vector3(),
+        tmpVel: new THREE.Vector3(),
+        mat4: new THREE.Matrix4(),
+        qPelvis: new THREE.Quaternion(),
+        qChest: new THREE.Quaternion(),
+        qInv: new THREE.Quaternion(),
+        qBone: new THREE.Quaternion(),
+        qLocal: new THREE.Quaternion(),
+        restDown: new THREE.Vector3(0, -1, 0),
+        restUp: new THREE.Vector3(0, 1, 0)
+      };
+    }
+    return this._ragScratch;
+  }
 
-    const scale = THREE.MathUtils.clamp(blastPower / 65, 0.35, 3.2);
-    const horizSpeed = (4.8 + Math.random() * 6.0) * scale;
-    const upSpeed = (3.4 + Math.random() * 4.5) * scale + (isPostDeath ? 1.8 : 0);
+  _initVerletRagdoll(unit) {
+    const m = unit.model;
+    const S = 1.38; // Matches root.scale in ThermalAssetLib.createSoldierModel
+    m.root.updateMatrixWorld(true);
 
-    unit.vel.x += away.x * horizSpeed;
-    unit.vel.y = Math.max(unit.vel.y + upSpeed, upSpeed * 0.85);
-    unit.vel.z += away.z * horizSpeed;
+    const sample = (group, lx, ly, lz) => {
+      const v = new THREE.Vector3(lx, ly, lz);
+      if (group && typeof group.localToWorld === 'function') {
+        group.localToWorld(v);
+      } else {
+        v.multiplyScalar(S).add(unit.pos);
+      }
+      return v;
+    };
+
+    // 16 anatomical joints:
+    // 0:pelvis 1:chest 2:head 3:lShoulder 4:rShoulder 5:lElbow 6:lHand
+    // 7:rElbow 8:rHand 9:lHip 10:rHip 11:lKnee 12:lFoot 13:rKnee 14:rFoot 15:sternum
+    const specs = [
+      { pos: sample(m.pelvis, 0, 0, 0),             invMass: 1 / 1.4,  r: 0.16 * S, collide: true },  // 0 pelvis
+      { pos: sample(m.torso, 0, 0.44, 0),           invMass: 1 / 1.5,  r: 0.19 * S, collide: true },  // 1 chest
+      { pos: sample(m.headGroup, 0, 0.22, 0),       invMass: 1 / 0.65, r: 0.15 * S, collide: true },  // 2 head
+      { pos: sample(m.leftArm.shoulder, 0, 0, 0),   invMass: 1 / 0.55, r: 0.11 * S, collide: true },  // 3 lShoulder
+      { pos: sample(m.rightArm.shoulder, 0, 0, 0),  invMass: 1 / 0.55, r: 0.11 * S, collide: true },  // 4 rShoulder
+      { pos: sample(m.leftArm.elbow, 0, 0, 0),      invMass: 1 / 0.35, r: 0.08 * S, collide: false }, // 5 lElbow
+      { pos: sample(m.leftArm.wrist, 0, 0, 0),      invMass: 1 / 0.25, r: 0.08 * S, collide: true },  // 6 lHand
+      { pos: sample(m.rightArm.elbow, 0, 0, 0),     invMass: 1 / 0.35, r: 0.08 * S, collide: false }, // 7 rElbow
+      { pos: sample(m.rightArm.wrist, 0, 0, 0),     invMass: 1 / 0.25, r: 0.08 * S, collide: true },  // 8 rHand
+      { pos: sample(m.leftLeg.hip, 0, 0, 0),        invMass: 1 / 0.65, r: 0.11 * S, collide: false }, // 9 lHip
+      { pos: sample(m.rightLeg.hip, 0, 0, 0),       invMass: 1 / 0.65, r: 0.11 * S, collide: false }, // 10 rHip
+      { pos: sample(m.leftLeg.knee, 0, 0, 0),       invMass: 1 / 0.45, r: 0.10 * S, collide: false }, // 11 lKnee
+      { pos: sample(m.leftLeg.ankle, 0, 0, 0),      invMass: 1 / 0.35, r: 0.11 * S, collide: true },  // 12 lFoot
+      { pos: sample(m.rightLeg.knee, 0, 0, 0),      invMass: 1 / 0.45, r: 0.10 * S, collide: false }, // 13 rKnee
+      { pos: sample(m.rightLeg.ankle, 0, 0, 0),     invMass: 1 / 0.35, r: 0.11 * S, collide: true },  // 14 rFoot
+      { pos: sample(m.torso, 0, 0.26, 0.22),        invMass: 1 / 0.70, r: 0.13 * S, collide: false }  // 15 sternum (3D volume)
+    ];
+
+    const particles = specs.map((sp) => ({
+      x: sp.pos.x, y: sp.pos.y, z: sp.pos.z,
+      px: sp.pos.x, py: sp.pos.y, pz: sp.pos.z,
+      invMass: sp.invMass,
+      r: sp.r,
+      collide: sp.collide
+    }));
+
+    // Exact anatomical bone lengths in world units (scaled by S)
+    const constraints = [
+      // Core spine & head
+      [0, 1, 0.52 * S, 1.0],                        // pelvis - chest
+      [1, 2, 0.32 * S, 0.95],                       // chest - head
+      // Rigid pelvis triangle
+      [0, 9,  Math.hypot(0.125, 0.04) * S, 1.0],    // pelvis - lHip
+      [0, 10, Math.hypot(0.125, 0.04) * S, 1.0],    // pelvis - rHip
+      [9, 10, 0.25 * S, 1.0],                       // lHip - rHip
+      // Rigid shoulder yoke
+      [1, 3, 0.255 * S, 1.0],                       // chest - lShoulder
+      [1, 4, 0.255 * S, 1.0],                       // chest - rShoulder
+      [3, 4, 0.51 * S, 1.0],                        // lShoulder - rShoulder
+      // 3D ribcage tetrahedron (sternum gives real front/back volume & prevents inversion)
+      [15, 1, Math.hypot(0.18, 0.22) * S, 0.95],    // sternum - chest
+      [15, 0, Math.hypot(0.34, 0.22) * S, 0.90],    // sternum - pelvis
+      [15, 3, Math.hypot(0.255, 0.18, 0.22) * S, 0.90], // sternum - lShoulder
+      [15, 4, Math.hypot(0.255, 0.18, 0.22) * S, 0.90], // sternum - rShoulder
+      // Semi-rigid torso braces (allow natural waist bend/twist without collapse)
+      [9, 3,  Math.hypot(0.13, 0.56) * S, 0.72],    // lHip - lShoulder
+      [10, 4, Math.hypot(0.13, 0.56) * S, 0.72],    // rHip - rShoulder
+      [9, 4,  Math.hypot(0.38, 0.56) * S, 0.65],    // lHip - rShoulder
+      [10, 3, Math.hypot(0.38, 0.56) * S, 0.65],    // rHip - lShoulder
+      [0, 3,  Math.hypot(0.255, 0.52) * S, 0.78],   // pelvis - lShoulder
+      [0, 4,  Math.hypot(0.255, 0.52) * S, 0.78],   // pelvis - rShoulder
+      [1, 9,  Math.hypot(0.125, 0.56) * S, 0.80],   // chest - lHip
+      [1, 10, Math.hypot(0.125, 0.56) * S, 0.80],   // chest - rHip
+      // Left & right arms
+      [3, 5, 0.29 * S, 1.0],                        // lShoulder - lElbow
+      [5, 6, 0.265 * S, 1.0],                       // lElbow - lHand
+      [4, 7, 0.29 * S, 1.0],                        // rShoulder - rElbow
+      [7, 8, 0.265 * S, 1.0],                       // rElbow - rHand
+      // Left & right legs
+      [9, 11,  0.43 * S, 1.0],                      // lHip - lKnee
+      [11, 12, 0.39 * S, 1.0],                      // lKnee - lFoot
+      [10, 13, 0.43 * S, 1.0],                      // rHip - rKnee
+      [13, 14, 0.39 * S, 1.0]                       // rKnee - rFoot
+    ];
+
+    // Minimum-distance anatomical joint limits (push apart only if closer than minDist)
+    const minConstraints = [
+      [0, 2,  0.66 * S, 0.55],   // head cannot fold into pelvis
+      [2, 3,  0.25 * S, 0.50],   // head clear of left shoulder
+      [2, 4,  0.25 * S, 0.50],   // head clear of right shoulder
+      [2, 15, 0.28 * S, 0.45],   // chin clear of sternum
+      [9, 12, 0.38 * S, 0.55],   // realistic max left knee bend
+      [10, 14, 0.38 * S, 0.55],  // realistic max right knee bend
+      [3, 6,  0.24 * S, 0.45],   // realistic max left elbow bend
+      [4, 8,  0.24 * S, 0.45],   // realistic max right elbow bend
+      [11, 13, 0.17 * S, 0.40],  // knees don't collapse together
+      [12, 14, 0.15 * S, 0.35]   // feet don't collapse together
+    ];
+
+    // Re-center m.pelvis at local origin so m.root sits directly at the pelvis center of mass
+    m.pelvis.position.set(0, 0, 0);
+    unit.pos.set(particles[0].x, particles[0].y, particles[0].z);
 
     const r = unit.ragdoll;
+    r.active = true;
     r.sleeping = false;
-    r.wx += (Math.random() - 0.5) * 10 * scale + 3.2 * scale;
-    r.wy += (Math.random() - 0.5) * 11 * scale;
-    r.wz += (Math.random() - 0.5) * 10 * scale;
+    r.sleepTimer = 0;
+    r.wasLaunched = false;
+    r.particles = particles;
+    r.constraints = constraints;
+    r.minConstraints = minConstraints;
 
-    // Whip articulated limbs, elbows, knees, head & torso outward from shockwave
-    r.lLegVel += (Math.random() - 0.5) * 14 * scale;
-    r.rLegVel += (Math.random() - 0.5) * 14 * scale;
-    r.lKneeVel += (Math.random() - 0.3) * 16 * scale;
-    r.rKneeVel += (Math.random() - 0.3) * 16 * scale;
-    r.lArmVel += (Math.random() - 0.5) * 18 * scale;
-    r.rArmVel += (Math.random() - 0.5) * 18 * scale;
-    r.lElbowVel += (Math.random() - 0.5) * 20 * scale;
-    r.rElbowVel += (Math.random() - 0.5) * 20 * scale;
-    r.torsoVel += (Math.random() - 0.5) * 10 * scale;
-    r.headPitchVel += (Math.random() - 0.5) * 14 * scale;
-    r.headYawVel += (Math.random() - 0.5) * 14 * scale;
+    this._poseModelFromRagdoll(unit);
+  }
 
-    if (isPostDeath && upSpeed > 7.5 && !r.wasLaunched) {
+  _applyRagdollImpulse(unit, blastOrigin, blastPower = 35, isPostDeath = false) {
+    const r = unit.ragdoll;
+    if (!r.active || !r.particles) {
+      this._initVerletRagdoll(unit);
+    }
+
+    r.sleeping = false;
+    r.sleepTimer = 0;
+
+    const particles = r.particles;
+    const isSmallArms = !isPostDeath && blastPower <= 30;
+    const dtRef = r.lastH || (1 / 120); // Matches substep h so (pos - prev) / dtRef == exact m/s velocity
+    r.lastH = dtRef;
+
+    const bx = blastOrigin ? blastOrigin.x : unit.pos.x;
+    const by = blastOrigin ? blastOrigin.y : unit.pos.y;
+    const bz = blastOrigin ? blastOrigin.z : unit.pos.z;
+
+    let maxUpSpeed = 0;
+
+    if (isSmallArms) {
+      // Bullet kill: upper torso/chest takes focused knockback while legs buckle naturally under gravity
+      const awayX = particles[1].x - bx;
+      const awayZ = particles[1].z - bz;
+      const d = Math.hypot(awayX, awayZ) || 1;
+      const nx = awayX / d;
+      const nz = awayZ / d;
+      const perpX = -nz;
+      const perpZ = nx;
+      const sideTwist = (Math.random() - 0.5) * 1.4;
+      const hitForce = 2.0 + Math.random() * 1.8;
+
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        // Upper body (chest/head/shoulders/arms) absorbs impact; feet/knees stay planted and buckle
+        let w = 0.35;
+        if (i === 1 || i === 15) w = 1.15;
+        else if (i === 2) w = 1.25;
+        else if (i === 3 || i === 4) w = 0.95;
+        else if (i === 5 || i === 6 || i === 7 || i === 8) w = 0.75;
+        else if (i === 0 || i === 9 || i === 10) w = 0.45;
+        else if (i === 11 || i === 13) w = 0.22;
+        else if (i === 12 || i === 14) w = 0.05;
+
+        const vx = (nx * hitForce + perpX * sideTwist * (i === 3 || i === 4 ? (i === 3 ? -1 : 1) : 0.4)) * w;
+        const vz = (nz * hitForce + perpZ * sideTwist * (i === 3 || i === 4 ? (i === 3 ? -1 : 1) : 0.4)) * w;
+        const vy = (i === 1 || i === 2 ? 0.55 + Math.random() * 0.5 : 0.1) * w;
+
+        p.px -= vx * dtRef;
+        p.py -= vy * dtRef;
+        p.pz -= vz * dtRef;
+      }
+      return;
+    }
+
+    // Explosive shockwave: each joint gets a real 3D gradient impulse from its exact offset to the blast!
+    const scale = THREE.MathUtils.clamp(blastPower / 65, 0.42, 3.0);
+    const baseHoriz = (5.0 + Math.random() * 4.5) * scale;
+    const baseUp = (3.4 + Math.random() * 3.8) * scale + (isPostDeath ? 2.2 : 0.5);
+
+    // Random slight torque bias so direct dead-center blasts still induce realistic asymmetric tumbles
+    const spinBias = (Math.random() - 0.5) * 2.6 * scale;
+    const pitchBias = (Math.random() - 0.35) * 2.8 * scale;
+    const pelvisY = particles[0].y;
+
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      const dx = p.x - bx;
+      const dy = p.y - by;
+      const dz = p.z - bz;
+      const horizD = Math.hypot(dx, dz);
+      let nx, nz;
+      if (horizD > 0.08) {
+        nx = dx / horizD;
+        nz = dz / horizD;
+      } else {
+        const ang = Math.random() * Math.PI * 2;
+        nx = Math.cos(ang);
+        nz = Math.sin(ang);
+      }
+
+      // Closer limbs feel stronger overpressure -> natural organic spin & flailing limbs
+      const limbDist = Math.hypot(dx, dy, dz);
+      const proxBoost = THREE.MathUtils.clamp(1.22 - limbDist * 0.06, 0.72, 1.38);
+      // Extremities (hands/feet/head) whip slightly faster than heavy torso core
+      const extremityWhip = (i === 2 || i === 6 || i === 8 || i === 12 || i === 14) ? (1.06 + Math.random() * 0.24) : (0.92 + Math.random() * 0.16);
+      const relH = p.y - pelvisY; // Positive for upper body, negative for legs
+
+      const vx = nx * baseHoriz * proxBoost * extremityWhip + (-nz) * spinBias * (i % 2 === 0 ? 0.55 : -0.55) + nx * pitchBias * relH;
+      const vz = nz * baseHoriz * proxBoost * extremityWhip + nx * spinBias * (i % 2 === 0 ? 0.55 : -0.55) + nz * pitchBias * relH;
+      const vy = (baseUp * proxBoost * (0.86 + Math.random() * 0.28)) + (relH < 0 ? Math.abs(pitchBias) * 0.35 : 0);
+
+      if (vy > maxUpSpeed) maxUpSpeed = vy;
+
+      p.px -= vx * dtRef;
+      p.py -= vy * dtRef;
+      p.pz -= vz * dtRef;
+    }
+
+    if (isPostDeath && maxUpSpeed > 7.5 && !r.wasLaunched) {
       r.wasLaunched = true;
       this.arcade.awardBonus(unit.pos, 'CORPSE LAUNCH!', 50, 1);
     }
+  }
+
+  _stepRagdollVerlet(unit, dt) {
+    const r = unit.ragdoll;
+    const particles = r.particles;
+    const constraints = r.constraints;
+    const minConstraints = r.minConstraints;
+    const sc = this._ensureRagdollScratch();
+
+    const clampedDt = Math.min(dt, 0.033);
+    const substeps = 2;
+    const h = clampedDt / substeps;
+    const gravityStep = 18.8 * h * h;
+    const airDamp = Math.pow(0.985, h * 60);
+    const dtScale = r.lastH ? THREE.MathUtils.clamp(h / r.lastH, 0.5, 2.0) : 1.0;
+
+    let maxDispSq = 0;
+    let groundedCount = 0;
+
+    for (let step = 0; step < substeps; step++) {
+      const velScale = step === 0 ? dtScale : 1.0;
+
+      // 1. Verlet integration + air drag + gravity
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        const vx = (p.x - p.px) * velScale * airDamp;
+        const vy = (p.y - p.py) * velScale * airDamp;
+        const vz = (p.z - p.pz) * velScale * airDamp;
+
+        // Clamp extreme velocities for numerical stability
+        const vSq = vx * vx + vy * vy + vz * vz;
+        const maxStep = 2.2;
+        let cvx = vx, cvy = vy, cvz = vz;
+        if (vSq > maxStep * maxStep) {
+          const s = maxStep / Math.sqrt(vSq);
+          cvx *= s; cvy *= s; cvz *= s;
+        }
+
+        p.px = p.x;
+        p.py = p.y;
+        p.pz = p.z;
+        p.x += cvx;
+        p.y += cvy - gravityStep;
+        p.z += cvz;
+      }
+
+      // 2. PBD Constraint relaxation + per-particle ground/building/vehicle collisions
+      const iters = 5;
+      for (let iter = 0; iter < iters; iter++) {
+        // Exact bone & ribcage distance constraints
+        for (let c = 0; c < constraints.length; c++) {
+          const con = constraints[c];
+          const a = particles[con[0]];
+          const b = particles[con[1]];
+          const rest = con[2];
+          const stiff = con[3];
+
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dz = b.z - a.z;
+          const dSq = dx * dx + dy * dy + dz * dz;
+          if (dSq < 1e-8) continue;
+          const d = Math.sqrt(dSq);
+          const diff = ((d - rest) / d) * stiff;
+          const wSum = a.invMass + b.invMass;
+          const wa = (a.invMass / wSum) * diff;
+          const wb = (b.invMass / wSum) * diff;
+
+          a.x += dx * wa;
+          a.y += dy * wa;
+          a.z += dz * wa;
+          b.x -= dx * wb;
+          b.y -= dy * wb;
+          b.z -= dz * wb;
+        }
+
+        // Anatomical minimum-distance constraints (prevent joints collapsing inside body)
+        for (let c = 0; c < minConstraints.length; c++) {
+          const con = minConstraints[c];
+          const a = particles[con[0]];
+          const b = particles[con[1]];
+          const minDist = con[2];
+          const stiff = con[3];
+
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dz = b.z - a.z;
+          const dSq = dx * dx + dy * dy + dz * dz;
+          if (dSq >= minDist * minDist || dSq < 1e-8) continue;
+          const d = Math.sqrt(dSq);
+          const diff = ((d - minDist) / d) * stiff; // negative -> pushes apart
+          const wSum = a.invMass + b.invMass;
+          const wa = (a.invMass / wSum) * diff;
+          const wb = (b.invMass / wSum) * diff;
+
+          a.x += dx * wa;
+          a.y += dy * wa;
+          a.z += dz * wa;
+          b.x -= dx * wb;
+          b.y -= dy * wb;
+          b.z -= dz * wb;
+        }
+
+        // Keep 3D ribcage tetrahedron from ever turning inside-out (sternum stays on +fwd side)
+        if (iter === iters - 1) {
+          const pel = particles[0], ch = particles[1], lSh = particles[3], rSh = particles[4], st = particles[15];
+          sc.up.set(ch.x - pel.x, ch.y - pel.y, ch.z - pel.z);
+          sc.right.set(rSh.x - lSh.x, rSh.y - lSh.y, rSh.z - lSh.z);
+          sc.fwd.crossVectors(sc.right, sc.up);
+          const fl = sc.fwd.length();
+          if (fl > 1e-5) {
+            sc.fwd.divideScalar(fl);
+            const sx = st.x - ch.x;
+            const sy = st.y - ch.y;
+            const sz = st.z - ch.z;
+            const dot = sx * sc.fwd.x + sy * sc.fwd.y + sz * sc.fwd.z;
+            if (dot < 0.08) {
+              const push = 0.24 - dot;
+              st.x += sc.fwd.x * push;
+              st.y += sc.fwd.y * push;
+              st.z += sc.fwd.z * push;
+            }
+          }
+        }
+
+        // Per-particle ground contact, friction, and building/vehicle collisions
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+
+          // Building & exploded vehicle collision on key body joints (first & last iter for speed)
+          if (p.collide && (iter === 0 || iter === iters - 1)) {
+            sc.tmpPos.set(p.x, p.y, p.z);
+            const vx = p.x - p.px;
+            const vz = p.z - p.pz;
+            sc.tmpVel.set(vx, 0, vz);
+            const hitB = this._resolveBuildingCollision(sc.tmpPos, p.r + 0.14, sc.tmpVel, p.y);
+            const hitV = this._resolveVehicleObstacleCollision(sc.tmpPos, p.r + 0.14, sc.tmpVel, null, p.y);
+            if (hitB || hitV.hit) {
+              p.x = sc.tmpPos.x;
+              p.z = sc.tmpPos.z;
+              p.px = p.x - sc.tmpVel.x * 0.65;
+              p.pz = p.z - sc.tmpVel.z * 0.65;
+            }
+          }
+
+          // Terrain & bridge surface contact per particle -> body conforms to hillsides & limbs catch ground!
+          const gy = this._getGroundHeight(p.x, p.z) + p.r;
+          if (p.y < gy) {
+            const impactVy = p.y - p.py;
+            p.y = gy;
+            if (iter === iters - 1) {
+              // Subtle realistic bounce only on hard impacts; otherwise damp cleanly
+              if (impactVy < -0.09) {
+                p.py = p.y + impactVy * 0.22;
+              } else {
+                p.py = p.y;
+              }
+              // Ground sliding + static friction per limb (stops corpses from slowly creeping downhill on slopes)
+              const hDispSq = (p.x - p.px) * (p.x - p.px) + (p.z - p.pz) * (p.z - p.pz);
+              const friction = hDispSq < 0.00025 ? 0.85 : 0.45;
+              p.px = THREE.MathUtils.lerp(p.px, p.x, friction);
+              p.pz = THREE.MathUtils.lerp(p.pz, p.z, friction);
+            }
+          }
+        }
+      }
+    }
+
+    r.lastH = h;
+
+    // Evaluate sleep condition across all 16 joints
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      const dx = p.x - p.px;
+      const dy = p.y - p.py;
+      const dz = p.z - p.pz;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq > maxDispSq) maxDispSq = dSq;
+      const gy = this._getGroundHeight(p.x, p.z) + p.r + 0.35;
+      if (p.y <= gy) groundedCount++;
+    }
+
+    unit.pos.set(particles[0].x, particles[0].y, particles[0].z);
+
+    const maxSpeed = Math.sqrt(maxDispSq) / Math.max(h, 0.001);
+    if (groundedCount >= 4 && maxSpeed < 0.45) {
+      r.sleepTimer += dt;
+      if (r.sleepTimer >= 0.42) {
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          p.px = p.x; p.py = p.y; p.pz = p.z;
+        }
+        r.sleeping = true;
+        this.navDirty = true;
+      }
+    } else {
+      r.sleepTimer = 0;
+    }
+  }
+
+  _poseModelFromRagdoll(unit) {
+    const r = unit.ragdoll;
+    if (!r.active || !r.particles) return;
+    const p = r.particles;
+    const m = unit.model;
+    const sc = this._ensureRagdollScratch();
+
+    const setFrameQuat = (outQ, pFrom, pTo, pLeft, pRight) => {
+      sc.up.set(pTo.x - pFrom.x, pTo.y - pFrom.y, pTo.z - pFrom.z);
+      if (sc.up.lengthSq() < 1e-8) sc.up.set(0, 1, 0);
+      else sc.up.normalize();
+
+      sc.right.set(pRight.x - pLeft.x, pRight.y - pLeft.y, pRight.z - pLeft.z);
+      if (sc.right.lengthSq() < 1e-8) sc.right.set(1, 0, 0);
+      else sc.right.normalize();
+
+      sc.fwd.crossVectors(sc.right, sc.up);
+      if (sc.fwd.lengthSq() < 1e-8) sc.fwd.set(0, 0, 1);
+      else sc.fwd.normalize();
+
+      sc.right.crossVectors(sc.up, sc.fwd).normalize();
+      sc.mat4.makeBasis(sc.right, sc.up, sc.fwd);
+      outQ.setFromRotationMatrix(sc.mat4);
+    };
+
+    // 1. Root sits at pelvis center-of-mass with exact pelvis 3D orientation
+    m.root.position.set(p[0].x, p[0].y, p[0].z);
+    setFrameQuat(sc.qPelvis, p[0], p[1], p[9], p[10]);
+    m.root.quaternion.copy(sc.qPelvis);
+
+    // 2. Torso bends/twists relative to pelvis using chest & shoulder frame
+    setFrameQuat(sc.qChest, p[0], p[1], p[3], p[4]);
+    sc.qInv.copy(sc.qPelvis).invert();
+    m.torso.quaternion.multiplyQuaternions(sc.qInv, sc.qChest);
+
+    // Helper: orient a bone group so its local rest axis points exactly from pA -> pB in world space
+    const orientBone = (bone, parentWorldQ, restAxis, pA, pB, outWorldQ) => {
+      sc.v0.set(pB.x - pA.x, pB.y - pA.y, pB.z - pA.z);
+      if (sc.v0.lengthSq() < 1e-8) {
+        bone.quaternion.identity();
+        if (outWorldQ) outWorldQ.copy(parentWorldQ);
+        return;
+      }
+      sc.v0.normalize();
+      sc.qInv.copy(parentWorldQ).invert();
+      sc.v0.applyQuaternion(sc.qInv).normalize();
+      bone.quaternion.setFromUnitVectors(restAxis, sc.v0);
+      if (outWorldQ) {
+        outWorldQ.multiplyQuaternions(parentWorldQ, bone.quaternion);
+      }
+    };
+
+    // 3. Head tilts toward head particle
+    if (m.headGroup) {
+      orientBone(m.headGroup, sc.qChest, sc.restUp, p[1], p[2], null);
+    }
+
+    // 4. Left & right legs (hip -> knee -> ankle)
+    orientBone(m.leftLeg.hip, sc.qPelvis, sc.restDown, p[9], p[11], sc.qBone);
+    orientBone(m.leftLeg.knee, sc.qBone, sc.restDown, p[11], p[12], null);
+
+    orientBone(m.rightLeg.hip, sc.qPelvis, sc.restDown, p[10], p[13], sc.qBone);
+    orientBone(m.rightLeg.knee, sc.qBone, sc.restDown, p[13], p[14], null);
+
+    if (m.leftLeg.ankle && m.rightLeg.ankle) {
+      m.leftLeg.ankle.rotation.set(0.32, 0, 0);
+      m.rightLeg.ankle.rotation.set(0.28, 0, 0);
+    }
+
+    // 5. Left & right arms (shoulder -> elbow -> wrist)
+    orientBone(m.leftArm.shoulder, sc.qChest, sc.restDown, p[3], p[5], sc.qBone);
+    orientBone(m.leftArm.elbow, sc.qBone, sc.restDown, p[5], p[6], null);
+
+    orientBone(m.rightArm.shoulder, sc.qChest, sc.restDown, p[4], p[7], sc.qBone);
+    orientBone(m.rightArm.elbow, sc.qBone, sc.restDown, p[7], p[8], null);
   }
 
   _killSoldier(unit, blastOrigin, blastPower = 35) {
@@ -4102,23 +4576,7 @@ export class AC130Simulator {
     unit.panicState = 'NORMAL';
     this.navDirty = true;
 
-    const r = unit.ragdoll;
-    r.rx = unit.model.root.rotation.x;
-    r.ry = unit.yaw;
-    r.rz = unit.model.root.rotation.z;
-    r.lLegHip = unit.model.leftLeg.hip.rotation.x;
-    r.rLegHip = unit.model.rightLeg.hip.rotation.x;
-    r.lKnee = unit.model.leftLeg.knee.rotation.x;
-    r.rKnee = unit.model.rightLeg.knee.rotation.x;
-    r.lArmSh = unit.model.leftArm.shoulder.rotation.x;
-    r.rArmSh = unit.model.rightArm.shoulder.rotation.x;
-    r.lElbow = unit.model.leftArm.elbow.rotation.x;
-    r.rElbow = unit.model.rightArm.elbow.rotation.x;
-    r.torsoPitch = unit.model.torso.rotation.x;
-    r.headPitch = unit.model.headGroup.rotation.x;
-    r.headYaw = unit.model.headGroup.rotation.y;
-    r.wasLaunched = false;
-
+    this._initVerletRagdoll(unit);
     this._applyRagdollImpulse(unit, blastOrigin, blastPower, false);
 
     if (unit.model.strobeSprite) unit.model.strobeSprite.material.opacity = 0;
@@ -4144,109 +4602,13 @@ export class AC130Simulator {
   _updateDeadSoldier(unit, dt) {
     unit.deathAge += dt;
     const r = unit.ragdoll;
-    const m = unit.model;
 
     if (!r.sleeping) {
-      // Gravity & 3D ballistic motion
-      unit.vel.y -= 18.5 * dt;
-      unit.pos.addScaledVector(unit.vel, dt);
-      unit.vel.multiplyScalar(Math.max(0, 1 - dt * 0.28));
-
-      // Bounce ragdoll off building walls & vehicles/wrecks (zero clipping!)
-      const hitWall = this._resolveBuildingCollision(unit.pos, 0.85, unit.vel, unit.pos.y);
-      const hitVeh = this._resolveVehicleObstacleCollision(unit.pos, 0.72, unit.vel, null, unit.pos.y);
-      if (hitWall || hitVeh.hit) {
-        r.wx += (Math.random() - 0.5) * 6;
-        r.wz += (Math.random() - 0.5) * 6;
-        r.lArmVel += (Math.random() - 0.5) * 10;
-        r.rArmVel += (Math.random() - 0.5) * 10;
+      if (!r.active || !r.particles) {
+        this._initVerletRagdoll(unit);
       }
-
-      // Integrate 3D body tumble
-      r.rx += r.wx * dt;
-      r.ry += r.wy * dt;
-      r.rz += r.wz * dt;
-
-      // Integrate articulated limb flop with joint limits & damping
-      const stepJoint = (val, vel, minV, maxV, restV, damp) => {
-        vel += (restV - val) * 3.5 * dt;
-        vel *= Math.max(0, 1 - damp * dt);
-        val += vel * dt;
-        if (val < minV) { val = minV; vel *= -0.35; }
-        if (val > maxV) { val = maxV; vel *= -0.35; }
-        return [val, vel];
-      };
-      [r.lLegHip, r.lLegVel] = stepJoint(r.lLegHip, r.lLegVel, -1.25, 1.1, 0.18, 4.2);
-      [r.rLegHip, r.rLegVel] = stepJoint(r.rLegHip, r.rLegVel, -1.25, 1.1, -0.22, 4.2);
-      [r.lKnee, r.lKneeVel] = stepJoint(r.lKnee, r.lKneeVel, 0.0, 1.75, 0.35, 4.6);
-      [r.rKnee, r.rKneeVel] = stepJoint(r.rKnee, r.rKneeVel, 0.0, 1.75, 0.25, 4.6);
-      [r.lArmSh, r.lArmVel] = stepJoint(r.lArmSh, r.lArmVel, -2.8, 0.9, -0.35, 3.8);
-      [r.rArmSh, r.rArmVel] = stepJoint(r.rArmSh, r.rArmVel, -2.8, 0.9, -0.45, 3.8);
-      [r.lElbow, r.lElbowVel] = stepJoint(r.lElbow, r.lElbowVel, -1.85, 0.05, -0.42, 4.4);
-      [r.rElbow, r.rElbowVel] = stepJoint(r.rElbow, r.rElbowVel, -1.85, 0.05, -0.55, 4.4);
-      [r.torsoPitch, r.torsoVel] = stepJoint(r.torsoPitch, r.torsoVel, -0.55, 0.65, 0.05, 5.0);
-      [r.headPitch, r.headPitchVel] = stepJoint(r.headPitch, r.headPitchVel, -0.7, 0.7, 0.08, 4.8);
-      [r.headYaw, r.headYawVel] = stepJoint(r.headYaw, r.headYawVel, -0.95, 0.95, 0.15, 4.8);
-
-      // Ground contact bounce, slide friction, and natural flat settling
-      const gy = this._getGroundHeight(unit.pos.x, unit.pos.z) + 0.22;
-      if (unit.pos.y <= gy) {
-        unit.pos.y = gy;
-        if (unit.vel.y < -2.4) {
-          unit.vel.y = -unit.vel.y * 0.30;
-          r.wx *= 0.65;
-          r.wz *= 0.65;
-          r.lLegVel += (Math.random() - 0.5) * 6;
-          r.rLegVel += (Math.random() - 0.5) * 6;
-        } else {
-          unit.vel.y = 0;
-        }
-
-        unit.vel.x *= Math.max(0, 1 - dt * 6.5);
-        unit.vel.z *= Math.max(0, 1 - dt * 6.5);
-        r.wx *= Math.max(0, 1 - dt * 6.5);
-        r.wy *= Math.max(0, 1 - dt * 6.5);
-        r.wz *= Math.max(0, 1 - dt * 6.5);
-
-        // Settle flat onto front or back on the terrain
-        const targetRx = Math.sin(r.rx) >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-        r.rx = THREE.MathUtils.lerp(r.rx, targetRx, dt * 6.5);
-        r.rz = THREE.MathUtils.lerp(r.rz, 0, dt * 6.5);
-
-        if (
-          unit.vel.lengthSq() < 0.04 &&
-          Math.abs(r.wx) + Math.abs(r.wy) + Math.abs(r.wz) < 0.12 &&
-          Math.abs(r.rx - targetRx) < 0.04
-        ) {
-          unit.vel.set(0, 0, 0);
-          r.wx = r.wy = r.wz = 0;
-          r.rx = targetRx;
-          r.rz = 0;
-          r.sleeping = true;
-          this.navDirty = true;
-        }
-      }
-
-      m.root.position.copy(unit.pos);
-      m.root.rotation.set(r.rx, r.ry, r.rz, 'YXZ');
-      m.pelvis.position.y = THREE.MathUtils.lerp(m.pelvis.position.y, 0.9, dt * 5);
-      m.torso.rotation.x = r.torsoPitch;
-      m.leftLeg.hip.rotation.x = r.lLegHip;
-      m.rightLeg.hip.rotation.x = r.rLegHip;
-      m.leftLeg.knee.rotation.x = r.lKnee;
-      m.rightLeg.knee.rotation.x = r.rKnee;
-      if (m.leftLeg.ankle && m.rightLeg.ankle) {
-        m.leftLeg.ankle.rotation.x = 0.32;
-        m.rightLeg.ankle.rotation.x = 0.28;
-      }
-      m.leftArm.shoulder.rotation.x = r.lArmSh;
-      m.rightArm.shoulder.rotation.x = r.rArmSh;
-      m.leftArm.elbow.rotation.x = r.lElbow;
-      m.rightArm.elbow.rotation.x = r.rElbow;
-      if (m.headGroup) {
-        m.headGroup.rotation.x = r.headPitch;
-        m.headGroup.rotation.y = r.headYaw;
-      }
+      this._stepRagdollVerlet(unit, dt);
+      this._poseModelFromRagdoll(unit);
     }
 
     // Gradually cool thermal body heat over 14 seconds toward ambient terrain grey
