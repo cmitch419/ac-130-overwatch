@@ -104,11 +104,38 @@ export const DEFAULT_MAP_DATA = {
     new THREE.Vector2(42, -18), new THREE.Vector2(86, 12), new THREE.Vector2(12, 78),
     new THREE.Vector2(-18, 66), new THREE.Vector2(94, 52), new THREE.Vector2(62, 108)
   ],
+  roads: [
+    {
+      pts: [
+        { x: 0, z: -260 }, { x: 0, z: -180 }, { x: 0, z: -90 },
+        { x: 0, z: 0 }, { x: 0, z: 12 }, { x: 0, z: 90 },
+        { x: 0, z: 180 }, { x: 0, z: 260 }
+      ],
+      width: 7.4,
+      drivable: true
+    },
+    {
+      pts: [
+        { x: -260, z: 0 }, { x: -180, z: 0 }, { x: -90, z: 0 },
+        { x: 0, z: 0 }, { x: 52, z: 0 }, { x: 120, z: 0 },
+        { x: 180, z: 0 }, { x: 260, z: 0 }
+      ],
+      width: 7.4,
+      drivable: true
+    },
+    {
+      pts: [
+        { x: 0, z: 12 }, { x: 37, z: 43 }, { x: 74, z: 74 }
+      ],
+      width: 5.4,
+      drivable: true
+    }
+  ],
   vehiclePaths: [
-    [new THREE.Vector2(0, -145), new THREE.Vector2(0, -34), new THREE.Vector2(-24, -12)],
-    [new THREE.Vector2(145, 0), new THREE.Vector2(52, 0), new THREE.Vector2(20, 12)],
-    [new THREE.Vector2(0, 145), new THREE.Vector2(4, 68), new THREE.Vector2(48, 68)],
-    [new THREE.Vector2(-145, 0), new THREE.Vector2(-52, 2), new THREE.Vector2(-16, 20)]
+    [new THREE.Vector2(0, -225), new THREE.Vector2(0, -34), new THREE.Vector2(-24, -12)],
+    [new THREE.Vector2(225, 0), new THREE.Vector2(52, 0), new THREE.Vector2(20, 12)],
+    [new THREE.Vector2(0, 225), new THREE.Vector2(4, 68), new THREE.Vector2(48, 68)],
+    [new THREE.Vector2(-225, 0), new THREE.Vector2(-52, 2), new THREE.Vector2(-16, 20)]
   ]
 };
 

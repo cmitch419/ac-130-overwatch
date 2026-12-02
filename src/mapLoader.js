@@ -479,9 +479,9 @@ export class RealWorldMapLoader {
     };
 
     osm.roads.push(
-      { pts: [{ x: -195, z: -8 }, { x: -40, z: 0 }, { x: 45, z: 4 }, { x: 195, z: 12 }], width: 5.2, drivable: true },
-      { pts: [{ x: -6, z: -195 }, { x: 2, z: -30 }, { x: -4, z: 42 }, { x: 10, z: 195 }], width: 5.2, drivable: true },
-      { pts: [{ x: -4, z: 42 }, { x: 52, z: 62 }, { x: 135, z: 92 }], width: 3.8, drivable: true }
+      { pts: [{ x: -248, z: -10 }, { x: -120, z: -4 }, { x: -40, z: 0 }, { x: 45, z: 4 }, { x: 130, z: 8 }, { x: 248, z: 14 }], width: 5.4, drivable: true },
+      { pts: [{ x: -8, z: -248 }, { x: -4, z: -120 }, { x: 2, z: -30 }, { x: -4, z: 42 }, { x: 4, z: 130 }, { x: 12, z: 248 }], width: 5.4, drivable: true },
+      { pts: [{ x: -4, z: 42 }, { x: 52, z: 62 }, { x: 135, z: 92 }, { x: 235, z: 128 }], width: 4.2, drivable: true }
     );
 
     for (let i = 0; i < 24; i++) {

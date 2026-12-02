@@ -80,6 +80,11 @@ export class AC130Simulator {
 
     this.buildings = [];
     this.navGrid = null;
+    this.navRefreshTimer = 0;
+    this.navDirty = true;
+    this.roadEntries = [];
+    this.footEntries = [];
+    this.lastEdgeRadioTime = -20;
     this.manualWaypoint = null;
     this.waypointBeacon = null;
     this.friendlies = [];
@@ -245,6 +250,7 @@ export class AC130Simulator {
     const lz = activeMap.waypoints.LZ;
     this._buildLZMarkings(lz.x, lz.y);
     this._buildNavGrid();
+    this._buildSpawnEntries();
 
     this.orbitAltitude = 142 + (activeMap.orbitAltOffset || 0);
     document.getElementById('hud-ao-label').textContent = `AO: ${activeMap.name}`;
@@ -386,7 +392,7 @@ export class AC130Simulator {
         heat = THREE.MathUtils.lerp(heat, 0.075, wMask);
       }
 
-      const roadFade = 1 - THREE.MathUtils.smoothstep(distCenter, 205, 340);
+      const roadFade = 1 - THREE.MathUtils.smoothstep(distCenter, 255, 390);
       if (roadFade > 0.01) {
         const distNS = Math.abs(x);
         const distEW = Math.abs(z);
@@ -593,6 +599,23 @@ export class AC130Simulator {
     top.position.set(0, 1.55, -0.2);
     g.add(top);
     this.envGroup.add(g);
+
+    // Register parked prop as a solid OBB obstacle so NPCs & vehicles collide and path around it
+    const hw = 1.15;
+    const hd = 2.3;
+    this.buildings.push({
+      type: 'obb',
+      x,
+      z,
+      hw,
+      hd,
+      cos: Math.cos(-rotY),
+      sin: Math.sin(-rotY),
+      wCos: Math.cos(rotY),
+      wSin: Math.sin(rotY),
+      radius: Math.hypot(hw, hd),
+      height: 2.0
+    });
   }
 
   _buildTrees() {
@@ -910,6 +933,8 @@ export class AC130Simulator {
      MISSION ENTITY SPAWNING & RESET
      ------------------------------------------------------------------- */
   _resetMissionEntities() {
+    for (const e of this.enemies) this._finishEntityFadeIn(e);
+    for (const v of this.vehicles) this._finishEntityFadeIn(v);
     this._clearGroup(this.entityGroup);
     this._clearGroup(this.fxGroup);
 
@@ -922,13 +947,16 @@ export class AC130Simulator {
     this.craters = [];
     this.heli = null;
     this.manualWaypoint = null;
+    this.navDirty = true;
+    this.navRefreshTimer = 0;
+    this.lastEdgeRadioTime = -20;
     if (this.waypointBeacon) this.waypointBeacon.group.visible = false;
     this._syncWaypointHUD();
 
     this.phase = 1;
     this.phaseTimer = 0;
-    this.spawnTimer = 2.0;
-    this.vehicleTimer = 9.0;
+    this.spawnTimer = 6.5;
+    this.vehicleTimer = 7.5;
     this.endlessMode = false;
     this.friendlyFireWarnings = 0;
     this.lastDangerRadioTime = -10;
@@ -1135,14 +1163,387 @@ export class AC130Simulator {
     return hitAny;
   }
 
+  _getGroundHeight(x, z) {
+    const base = getTerrainHeight(x, z);
+    if (!activeMap.isRealWorld && Math.abs(z) < 4.5 && Math.abs(x - 52) < 12.5) {
+      const deckY = getTerrainHeight(52, 0) + 2.82;
+      const dx = Math.abs(x - 52);
+      const t = 1 - THREE.MathUtils.smoothstep(dx, 8.2, 12.5);
+      return THREE.MathUtils.lerp(base, Math.max(base, deckY), t);
+    }
+    return base;
+  }
+
+  _getVehicleFootprint(v) {
+    const gy = this._getGroundHeight(v.pos.x, v.pos.z);
+    const rolled = Math.abs(Math.sin(v.roll || 0)) > 0.55;
+    const hw = rolled ? Math.max(v.halfW, v.height * 0.46) : v.halfW;
+    const hl = v.halfL;
+    return {
+      x: v.pos.x,
+      z: v.pos.z,
+      hw,
+      hl,
+      cos: Math.cos(-v.yaw),
+      sin: Math.sin(-v.yaw),
+      wCos: Math.cos(v.yaw),
+      wSin: Math.sin(v.yaw),
+      radius: Math.hypot(hw, hl),
+      yBottom: v.pos.y,
+      yTop: v.pos.y + Math.max(1.8, v.height),
+      grounded: (v.pos.y - gy) < 2.6
+    };
+  }
+
+  _isPointInVehicleOBB(x, z, fp, pad = 0) {
+    const dx = x - fp.x;
+    const dz = z - fp.z;
+    const maxR = fp.radius + pad;
+    if (dx * dx + dz * dz > maxR * maxR) return false;
+    const lx = dx * fp.cos - dz * fp.sin;
+    const lz = dx * fp.sin + dz * fp.cos;
+    return Math.abs(lx) <= fp.hw + pad && Math.abs(lz) <= fp.hl + pad;
+  }
+
+  _isBlockedByVehicle(x, z, pad = 0.85, ignoreVehicle = null, onlyWrecks = false) {
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (v === ignoreVehicle) continue;
+      if (onlyWrecks && v.alive) continue;
+      const fp = this._getVehicleFootprint(v);
+      if (!fp.grounded) continue;
+      if (this._isPointInVehicleOBB(x, z, fp, pad)) return true;
+    }
+    return false;
+  }
+
+  _resolveVehicleObstacleCollision(pos, entityRadius = 0.85, bounceVel = null, ignoreVehicle = null, yBottom = null) {
+    let hitAny = false;
+    let hitVehicle = null;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < this.vehicles.length; i++) {
+        const v = this.vehicles[i];
+        if (v === ignoreVehicle) continue;
+        const fp = this._getVehicleFootprint(v);
+        if (!fp.grounded && yBottom === null) continue;
+        if (yBottom !== null && (yBottom > fp.yTop || yBottom + 1.6 < fp.yBottom)) continue;
+
+        const dx = pos.x - fp.x;
+        const dz = pos.z - fp.z;
+        const maxR = fp.radius + entityRadius + 0.25;
+        if (dx * dx + dz * dz > maxR * maxR) continue;
+
+        const lx = dx * fp.cos - dz * fp.sin;
+        const lz = dx * fp.sin + dz * fp.cos;
+        const clampedX = THREE.MathUtils.clamp(lx, -fp.hw, fp.hw);
+        const clampedZ = THREE.MathUtils.clamp(lz, -fp.hl, fp.hl);
+        const inside = Math.abs(lx) <= fp.hw && Math.abs(lz) <= fp.hl;
+
+        let pushX = 0, pushZ = 0, nx = 0, nz = 0;
+        let collided = false;
+
+        if (inside) {
+          const penX = fp.hw - Math.abs(lx) + entityRadius;
+          const penZ = fp.hl - Math.abs(lz) + entityRadius;
+          let plx = 0, plz = 0;
+          if (penX < penZ) plx = lx >= 0 ? penX : -penX;
+          else plz = lz >= 0 ? penZ : -penZ;
+          pushX = plx * fp.wCos - plz * fp.wSin;
+          pushZ = plx * fp.wSin + plz * fp.wCos;
+          const plen = Math.hypot(pushX, pushZ) || 1;
+          nx = pushX / plen;
+          nz = pushZ / plen;
+          collided = true;
+        } else {
+          const diffX = lx - clampedX;
+          const diffZ = lz - clampedZ;
+          const distSq = diffX * diffX + diffZ * diffZ;
+          if (distSq < entityRadius * entityRadius) {
+            const dist = Math.sqrt(distSq) || 0.001;
+            const pen = entityRadius - dist;
+            const plx = (diffX / dist) * pen;
+            const plz = (diffZ / dist) * pen;
+            pushX = plx * fp.wCos - plz * fp.wSin;
+            pushZ = plx * fp.wSin + plz * fp.wCos;
+            const plen = Math.hypot(pushX, pushZ) || 1;
+            nx = pushX / plen;
+            nz = pushZ / plen;
+            collided = true;
+          }
+        }
+
+        if (collided) {
+          pos.x += pushX;
+          pos.z += pushZ;
+          hitAny = true;
+          hitVehicle = v;
+          if (bounceVel) {
+            const vn = bounceVel.x * nx + bounceVel.z * nz;
+            if (vn < 0) {
+              const restitution = 0.38;
+              bounceVel.x -= (1 + restitution) * vn * nx;
+              bounceVel.z -= (1 + restitution) * vn * nz;
+            }
+          }
+        }
+      }
+    }
+    return { hit: hitAny, hitVehicle };
+  }
+
+  _getVehicleCollisionCircles(v) {
+    const rolled = Math.abs(Math.sin(v.roll || 0)) > 0.55;
+    const rad = (rolled ? Math.max(v.halfW, v.height * 0.46) : v.halfW) * 1.02;
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    if (v.type === 'cargo') {
+      const o1 = v.halfL * 0.68;
+      const o2 = v.halfL * 0.34;
+      return [
+        { x: v.pos.x - fx * o1, z: v.pos.z - fz * o1, r: rad },
+        { x: v.pos.x - fx * o2, z: v.pos.z - fz * o2, r: rad },
+        { x: v.pos.x, z: v.pos.z, r: rad },
+        { x: v.pos.x + fx * o2, z: v.pos.z + fz * o2, r: rad },
+        { x: v.pos.x + fx * o1, z: v.pos.z + fz * o1, r: rad }
+      ];
+    }
+    const off = v.halfL * 0.56;
+    return [
+      { x: v.pos.x - fx * off, z: v.pos.z - fz * off, r: rad },
+      { x: v.pos.x, z: v.pos.z, r: rad },
+      { x: v.pos.x + fx * off, z: v.pos.z + fz * off, r: rad }
+    ];
+  }
+
+  _resolveVehicleVsVehicleCollisions(dt) {
+    const n = this.vehicles.length;
+    if (n < 2) return;
+    const circleCache = new Array(n);
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < n; i++) {
+        circleCache[i] = this._getVehicleCollisionCircles(this.vehicles[i]);
+      }
+
+      for (let i = 0; i < n; i++) {
+        const a = this.vehicles[i];
+        for (let j = i + 1; j < n; j++) {
+          const b = this.vehicles[j];
+          const maxBroad = a.halfL + b.halfL + a.halfW + b.halfW + 1.0;
+          const bdx = b.pos.x - a.pos.x;
+          const bdz = b.pos.z - a.pos.z;
+          if (bdx * bdx + bdz * bdz > maxBroad * maxBroad) continue;
+          if (Math.abs(a.pos.y - b.pos.y) > Math.max(a.height, b.height) + 0.8) continue;
+
+          const caList = circleCache[i];
+          const cbList = circleCache[j];
+          let bestOverlap = 0;
+          let bestNx = 0;
+          let bestNz = 0;
+
+          for (let ci = 0; ci < caList.length; ci++) {
+            const ca = caList[ci];
+            for (let cj = 0; cj < cbList.length; cj++) {
+              const cb = cbList[cj];
+              const dx = cb.x - ca.x;
+              const dz = cb.z - ca.z;
+              const minD = ca.r + cb.r;
+              const dSq = dx * dx + dz * dz;
+              if (dSq < minD * minD) {
+                const d = Math.sqrt(dSq) || 0.001;
+                const ov = minD - d;
+                if (ov > bestOverlap) {
+                  bestOverlap = ov;
+                  bestNx = dx / d;
+                  bestNz = dz / d;
+                }
+              }
+            }
+          }
+
+          if (bestOverlap <= 0.001) continue;
+
+          const aStatic = !a.alive && a.physSleeping;
+          const bStatic = !b.alive && b.physSleeping;
+          const aFlying = !a.alive && !a.physSleeping && a.vel.lengthSq() > 16;
+          const bFlying = !b.alive && !b.physSleeping && b.vel.lengthSq() > 16;
+
+          let wa = 1 / a.mass;
+          let wb = 1 / b.mass;
+
+          // Grounded sleeping wrecks act like heavy anchored obstacles against driving vehicles
+          if (a.alive && bStatic) { wa = 1.0; wb = 0.04; }
+          else if (b.alive && aStatic) { wa = 0.04; wb = 1.0; }
+          else if (a.alive && b.alive) {
+            if (a.state !== 'DRIVING' && b.state === 'DRIVING') { wa = 0.15; wb = 0.85; }
+            else if (b.state !== 'DRIVING' && a.state === 'DRIVING') { wa = 0.85; wb = 0.15; }
+          }
+
+          const wSum = wa + wb || 1;
+          const pushA = bestOverlap * (wa / wSum);
+          const pushB = bestOverlap * (wb / wSum);
+
+          a.pos.x -= bestNx * pushA;
+          a.pos.z -= bestNz * pushA;
+          b.pos.x += bestNx * pushB;
+          b.pos.z += bestNz * pushB;
+
+          this._resolveBuildingCollision(a.pos, a.halfW + 0.55);
+          this._resolveBuildingCollision(b.pos, b.halfW + 0.55);
+
+          if (a.alive) a.pos.y = this._getGroundHeight(a.pos.x, a.pos.z);
+          if (b.alive) b.pos.y = this._getGroundHeight(b.pos.x, b.pos.z);
+
+          // Velocity & momentum exchange for flying/tumbling wrecks (first pass only)
+          if (pass === 0 && (aFlying || bFlying || (!a.alive && !b.alive && (!a.physSleeping || !b.physSleeping)))) {
+            if (!a.alive && a.physSleeping && bFlying) a.physSleeping = false;
+            if (!b.alive && b.physSleeping && aFlying) b.physSleeping = false;
+
+            const rvx = b.vel.x - a.vel.x;
+            const rvz = b.vel.z - a.vel.z;
+            const vn = rvx * bestNx + rvz * bestNz;
+            if (vn < 0) {
+              const imp = -(1.38 * vn) / ((1 / a.mass) + (1 / b.mass));
+              if (!a.alive) {
+                a.vel.x -= (imp / a.mass) * bestNx;
+                a.vel.z -= (imp / a.mass) * bestNz;
+                a.angVel.y += (Math.random() - 0.5) * 3.2;
+              } else {
+                a.roll += (Math.random() < 0.5 ? 1 : -1) * 0.18;
+                a.hp -= Math.min(35, Math.abs(vn) * 1.4);
+                if (a.hp <= 0) this._destroyVehicle(a, b.pos, WEAPONS[1]);
+              }
+              if (!b.alive) {
+                b.vel.x += (imp / b.mass) * bestNx;
+                b.vel.z += (imp / b.mass) * bestNz;
+                b.angVel.y += (Math.random() - 0.5) * 3.2;
+              } else {
+                b.roll += (Math.random() < 0.5 ? 1 : -1) * 0.18;
+                b.hp -= Math.min(35, Math.abs(vn) * 1.4);
+                if (b.hp <= 0) this._destroyVehicle(b, a.pos, WEAPONS[1]);
+              }
+            }
+            this.navDirty = true;
+          }
+
+          // Flag driving vehicles as blocked so they smoothly steer/replan around the obstacle
+          if (a.alive && a.state === 'DRIVING') {
+            const fwdDot = Math.sin(a.yaw) * bestNx + Math.cos(a.yaw) * bestNz;
+            if (fwdDot > 0.15) {
+              a.collisionBlocked = true;
+              a.blockedTimer = (a.blockedTimer || 0) + dt * 2.5;
+            }
+          }
+          if (b.alive && b.state === 'DRIVING') {
+            const fwdDot = Math.sin(b.yaw) * (-bestNx) + Math.cos(b.yaw) * (-bestNz);
+            if (fwdDot > 0.15) {
+              b.collisionBlocked = true;
+              b.blockedTimer = (b.blockedTimer || 0) + dt * 2.5;
+            }
+          }
+
+          a.model.root.position.copy(a.pos);
+          b.model.root.position.copy(b.pos);
+          circleCache[i] = this._getVehicleCollisionCircles(a);
+          circleCache[j] = this._getVehicleCollisionCircles(b);
+        }
+      }
+    }
+  }
+
+  _resolveSoldierCollisions() {
+    const living = [];
+    const corpses = [];
+    for (let i = 0; i < this.friendlies.length; i++) {
+      const f = this.friendlies[i];
+      if (f.boarded) continue;
+      if (f.alive) living.push(f);
+      else if (f.ragdoll && f.ragdoll.sleeping) corpses.push(f);
+    }
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.alive) living.push(e);
+      else if (e.ragdoll && e.ragdoll.sleeping) corpses.push(e);
+    }
+
+    // 1. Living-vs-living personal space separation
+    const minSep = 1.08;
+    const minSepSq = minSep * minSep;
+    for (let i = 0; i < living.length; i++) {
+      const a = living[i];
+      for (let j = i + 1; j < living.length; j++) {
+        const b = living[j];
+        const dx = b.pos.x - a.pos.x;
+        const dz = b.pos.z - a.pos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minSepSq) {
+          const d = Math.sqrt(dSq) || 0.001;
+          const pen = (minSep - d) * 0.5;
+          const nx = d > 0.002 ? dx / d : Math.cos(i * 1.7 + j);
+          const nz = d > 0.002 ? dz / d : Math.sin(i * 1.7 + j);
+          a.pos.x -= nx * pen;
+          a.pos.z -= nz * pen;
+          b.pos.x += nx * pen;
+          b.pos.z += nz * pen;
+        }
+      }
+    }
+
+    // 2. Living-vs-corpses gentle step-around avoidance
+    const corpseSep = 0.72;
+    const corpseSepSq = corpseSep * corpseSep;
+    for (let i = 0; i < living.length; i++) {
+      const u = living[i];
+      for (let j = 0; j < corpses.length; j++) {
+        const c = corpses[j];
+        const dx = u.pos.x - c.pos.x;
+        const dz = u.pos.z - c.pos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < corpseSepSq) {
+          const d = Math.sqrt(dSq) || 0.001;
+          const pen = (corpseSep - d) * 0.35;
+          u.pos.x += (dx / d) * pen;
+          u.pos.z += (dz / d) * pen;
+        }
+      }
+    }
+
+    // 3. Living-vs-all vehicles (intact & exploded wrecks) + flying wreck crush + buildings
+    for (let i = 0; i < living.length; i++) {
+      const u = living[i];
+      const vehHit = this._resolveVehicleObstacleCollision(u.pos, 0.82, null, null, u.pos.y);
+      if (vehHit.hit && vehHit.hitVehicle) {
+        const hv = vehHit.hitVehicle;
+        // High-speed airborne/tumbling wreck crushes soldiers in its path
+        if (!hv.alive && !hv.physSleeping && hv.vel.lengthSq() > 25) {
+          this._killSoldier(u, hv.pos, 55);
+          if (u.isFriendly) this._updateSquadHUD();
+          continue;
+        }
+        // Moving intact vehicle nudges soldiers aside out of the roadway
+        if (hv.alive && hv.state === 'DRIVING' && (hv.currentSpeed || 0) > 4.5 && u.panicState === 'NORMAL') {
+          const awayX = u.pos.x - hv.pos.x;
+          const awayZ = u.pos.z - hv.pos.z;
+          const al = Math.hypot(awayX, awayZ) || 1;
+          u.panicDir.set(awayX / al, awayZ / al);
+          u.panicState = 'FLEE';
+          u.panicTimer = 0.85;
+        }
+      }
+      this._resolveBuildingCollision(u.pos, 1.08);
+      u.pos.y = this._getGroundHeight(u.pos.x, u.pos.z);
+      u.model.root.position.copy(u.pos);
+    }
+  }
+
   _moveSoldierWithAvoidance(unit, dirX, dirZ, step) {
     const len = Math.hypot(dirX, dirZ);
     if (len < 1e-4) return;
     const ux = dirX / len;
     const uz = dirZ / len;
-    const pad = 1.2;
+    const pad = 1.15;
+    const vehPad = 0.88;
 
-    // Try direct heading first, then progressive steering offsets around building corners
+    // Try direct heading first, then progressive steering offsets around buildings & vehicles/wrecks
     const angles = [0, 0.55, -0.55, 1.1, -1.1, 1.65, -1.65];
     for (let i = 0; i < angles.length; i++) {
       const a = angles[i];
@@ -1152,22 +1553,31 @@ export class AC130Simulator {
       const tz = ux * sa + uz * ca;
       const nx = unit.pos.x + tx * step;
       const nz = unit.pos.z + tz * step;
-      if (!this._isBlockedByBuilding(nx, nz, pad)) {
+      if (!this._isBlockedByBuilding(nx, nz, pad) && !this._isBlockedByVehicle(nx, nz, vehPad)) {
         unit.pos.x = nx;
         unit.pos.z = nz;
+        this._resolveVehicleObstacleCollision(unit.pos, vehPad, null, null, unit.pos.y);
         this._resolveBuildingCollision(unit.pos, pad);
-        unit.pos.y = getTerrainHeight(unit.pos.x, unit.pos.z);
+        unit.pos.y = this._getGroundHeight(unit.pos.x, unit.pos.z);
         unit.yaw = Math.atan2(tx, tz);
         return;
       }
     }
+    this._resolveVehicleObstacleCollision(unit.pos, vehPad, null, null, unit.pos.y);
     this._resolveBuildingCollision(unit.pos, pad);
-    unit.pos.y = getTerrainHeight(unit.pos.x, unit.pos.z);
+    unit.pos.y = this._getGroundHeight(unit.pos.x, unit.pos.z);
   }
 
   /* -------------------------------------------------------------------
-     2D OBSTACLE-AWARE A* NAVGRID & SQUAD WAYPOINT SYSTEM
+     2D ROAD-WEIGHTED DYNAMIC A* NAVGRID & SQUAD WAYPOINT SYSTEM
      ------------------------------------------------------------------- */
+  _getActiveRoads() {
+    if (activeMap.isRealWorld && activeMap.osm && Array.isArray(activeMap.osm.roads)) {
+      return activeMap.osm.roads;
+    }
+    return Array.isArray(activeMap.roads) ? activeMap.roads : [];
+  }
+
   _isBlockedByWater(x, z) {
     const waterPolys = activeMap.osm && activeMap.osm.waterPolys;
     if (!waterPolys || waterPolys.length === 0) return false;
@@ -1178,24 +1588,369 @@ export class AC130Simulator {
   }
 
   _buildNavGrid() {
-    const min = -180;
-    const max = 180;
+    const min = -240;
+    const max = 240;
     const cellSize = 3;
     const cols = Math.round((max - min) / cellSize);
     const rows = cols;
-    const blocked = new Uint8Array(cols * rows);
+    const total = cols * rows;
 
-    for (let gz = 0; gz < rows; gz++) {
-      const wz = min + (gz + 0.5) * cellSize;
-      for (let gx = 0; gx < cols; gx++) {
-        const wx = min + (gx + 0.5) * cellSize;
-        if (this._isBlockedByBuilding(wx, wz, 1.55) || this._isBlockedByWater(wx, wz)) {
-          blocked[gz * cols + gx] = 1;
+    const roadMask = new Uint8Array(total); // 0 = offroad, 1 = shoulder/footpath, 2 = drivable road
+    const staticBlocked = new Uint8Array(total);
+    const staticVehBlocked = new Uint8Array(total);
+    const dynBlocked = new Uint8Array(total);
+    const dynVehBlocked = new Uint8Array(total);
+    const dynCrowdCost = new Float32Array(total);
+
+    // 1. Rasterize road network onto roadMask first so narrow urban streets can keep tighter curb pads
+    const roads = this._getActiveRoads();
+    for (let ri = 0; ri < roads.length; ri++) {
+      const r = roads[ri];
+      if (!r.pts || r.pts.length < 2) continue;
+      const halfW = Math.max(2.6, (r.width || 4.0) * 0.56);
+      const shoulderW = halfW + 2.6;
+      const padBound = shoulderW + cellSize;
+      for (let si = 0; si < r.pts.length - 1; si++) {
+        const p0 = r.pts[si];
+        const p1 = r.pts[si + 1];
+        const minX = Math.min(p0.x, p1.x) - padBound;
+        const maxX = Math.max(p0.x, p1.x) + padBound;
+        const minZ = Math.min(p0.z, p1.z) - padBound;
+        const maxZ = Math.max(p0.z, p1.z) + padBound;
+        const gx0 = THREE.MathUtils.clamp(Math.floor((minX - min) / cellSize), 0, cols - 1);
+        const gx1 = THREE.MathUtils.clamp(Math.floor((maxX - min) / cellSize), 0, cols - 1);
+        const gz0 = THREE.MathUtils.clamp(Math.floor((minZ - min) / cellSize), 0, rows - 1);
+        const gz1 = THREE.MathUtils.clamp(Math.floor((maxZ - min) / cellSize), 0, rows - 1);
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const wz = min + (gz + 0.5) * cellSize;
+          for (let gx = gx0; gx <= gx1; gx++) {
+            const wx = min + (gx + 0.5) * cellSize;
+            const d = this._distToSegment(wx, wz, p0.x, p0.z, p1.x, p1.z);
+            const idx = gz * cols + gx;
+            if (r.drivable && d <= halfW) {
+              roadMask[idx] = 2;
+            } else if (d <= shoulderW && roadMask[idx] < 1) {
+              roadMask[idx] = 1;
+            }
+          }
         }
       }
     }
 
-    this.navGrid = { min, max, cellSize, cols, rows, blocked };
+    // 2. Rasterize static building & water obstacles for both infantry and vehicles
+    for (let gz = 0; gz < rows; gz++) {
+      const wz = min + (gz + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const wx = min + (gx + 0.5) * cellSize;
+        const idx = gz * cols + gx;
+        const inWater = this._isBlockedByWater(wx, wz);
+        if (inWater || this._isBlockedByBuilding(wx, wz, 1.45)) {
+          staticBlocked[idx] = 1;
+          staticVehBlocked[idx] = 1;
+        } else {
+          const vehPad = roadMask[idx] === 2 ? 1.85 : 2.45;
+          if (this._isBlockedByBuilding(wx, wz, vehPad)) {
+            staticVehBlocked[idx] = 1;
+          }
+        }
+      }
+    }
+
+    this.navGrid = {
+      min,
+      max,
+      cellSize,
+      cols,
+      rows,
+      total,
+      roadMask,
+      staticBlocked,
+      staticVehBlocked,
+      dynBlocked,
+      dynVehBlocked,
+      dynCrowdCost,
+      // Keep backward-compatible alias to staticBlocked
+      blocked: staticBlocked,
+      // Pre-allocated A* scratch buffers (zero GC per path query)
+      gScore: new Float32Array(total),
+      cameFrom: new Int32Array(total),
+      closed: new Uint8Array(total)
+    };
+    this.navDirty = true;
+  }
+
+  _refreshDynamicNavGrid() {
+    const g = this.navGrid;
+    if (!g) return;
+    g.dynBlocked.fill(0);
+    g.dynVehBlocked.fill(0);
+    g.dynCrowdCost.fill(0);
+
+    const { min, cellSize, cols, rows } = g;
+
+    // 1. Stamp vehicles: wrecks hard-block infantry & vehicles; active/parked vehicles affect pathing too
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      const fp = this._getVehicleFootprint(v);
+      if (!fp.grounded) continue;
+
+      const isWreck = !v.alive;
+      const isStoppedAlive = v.alive && v.state !== 'DRIVING';
+      const maxSpan = fp.radius + 4.5;
+      const gx0 = THREE.MathUtils.clamp(Math.floor((fp.x - maxSpan - min) / cellSize), 0, cols - 1);
+      const gx1 = THREE.MathUtils.clamp(Math.floor((fp.x + maxSpan - min) / cellSize), 0, cols - 1);
+      const gz0 = THREE.MathUtils.clamp(Math.floor((fp.z - maxSpan - min) / cellSize), 0, rows - 1);
+      const gz1 = THREE.MathUtils.clamp(Math.floor((fp.z + maxSpan - min) / cellSize), 0, rows - 1);
+
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const wz = min + (gz + 0.5) * cellSize;
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const wx = min + (gx + 0.5) * cellSize;
+          const idx = gz * cols + gx;
+          if (isWreck) {
+            if (this._isPointInVehicleOBB(wx, wz, fp, 0.75)) {
+              g.dynBlocked[idx] = 1;
+              g.dynVehBlocked[idx] = 1;
+            } else if (this._isPointInVehicleOBB(wx, wz, fp, 2.05)) {
+              g.dynVehBlocked[idx] = 1;
+              g.dynCrowdCost[idx] += 3.8;
+            } else if (this._isPointInVehicleOBB(wx, wz, fp, 3.6)) {
+              g.dynCrowdCost[idx] += 1.6;
+            }
+          } else {
+            // Alive vehicle: parked/dismounting trucks hard-block infantry inside hull; driving trucks add strong avoidance cost
+            if (isStoppedAlive && this._isPointInVehicleOBB(wx, wz, fp, 0.45)) {
+              g.dynBlocked[idx] = 1;
+              g.dynCrowdCost[idx] += 5.5;
+            } else if (this._isPointInVehicleOBB(wx, wz, fp, 1.9)) {
+              g.dynCrowdCost[idx] += 4.5;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Stamp living & dead NPCs into soft crowd cost field so paths naturally flow around troops & fallen bodies
+    const stampSoldier = (u, isDead) => {
+      const gx = Math.floor((u.pos.x - min) / cellSize);
+      const gz = Math.floor((u.pos.z - min) / cellSize);
+      if (gx < 0 || gx >= cols || gz < 0 || gz >= rows) return;
+      const centerCost = isDead ? 1.15 : 1.95;
+      g.dynCrowdCost[gz * cols + gx] += centerCost;
+      if (!isDead) {
+        if (gx > 0) g.dynCrowdCost[gz * cols + (gx - 1)] += 0.65;
+        if (gx < cols - 1) g.dynCrowdCost[gz * cols + (gx + 1)] += 0.65;
+        if (gz > 0) g.dynCrowdCost[(gz - 1) * cols + gx] += 0.65;
+        if (gz < rows - 1) g.dynCrowdCost[(gz + 1) * cols + gx] += 0.65;
+      }
+    };
+
+    for (let i = 0; i < this.friendlies.length; i++) {
+      const f = this.friendlies[i];
+      if (f.boarded) continue;
+      if (f.alive) stampSoldier(f, false);
+      else if (f.ragdoll && f.ragdoll.sleeping) stampSoldier(f, true);
+    }
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.alive) stampSoldier(e, false);
+      else if (e.ragdoll && e.ragdoll.sleeping) stampSoldier(e, true);
+    }
+
+    this.navDirty = false;
+  }
+
+  _buildSpawnEntries() {
+    const g = this.navGrid;
+    const roads = this._getActiveRoads();
+    const roadEntries = [];
+    const footEntries = [];
+
+    const addUnique = (list, entry, minSep) => {
+      if (Math.abs(entry.x) > 232 || Math.abs(entry.z) > 232) return;
+      if (this._isBlockedByBuilding(entry.x, entry.z, entry.onRoad ? 1.8 : 1.5) || this._isBlockedByWater(entry.x, entry.z)) {
+        return;
+      }
+      for (let i = 0; i < list.length; i++) {
+        if (Math.hypot(list[i].x - entry.x, list[i].z - entry.z) < minSep) return;
+      }
+      list.push(entry);
+    };
+
+    // Helper: clip a road segment against circle radius R to find exact outer perimeter crossing
+    const findRingCrossings = (p0, p1, ringR) => {
+      const dx = p1.x - p0.x;
+      const dz = p1.z - p0.z;
+      const a = dx * dx + dz * dz;
+      if (a < 1e-4) return [];
+      const b = 2 * (p0.x * dx + p0.z * dz);
+      const c = p0.x * p0.x + p0.z * p0.z - ringR * ringR;
+      const disc = b * b - 4 * a * c;
+      if (disc < 0) return [];
+      const sq = Math.sqrt(disc);
+      const hits = [];
+      for (const t of [(-b - sq) / (2 * a), (-b + sq) / (2 * a)]) {
+        if (t >= 0 && t <= 1) {
+          const hx = p0.x + dx * t;
+          const hz = p0.z + dz * t;
+          // Choose inward-pointing direction along the segment
+          const d0 = Math.hypot(p0.x, p0.z);
+          const d1 = Math.hypot(p1.x, p1.z);
+          const sign = d1 < d0 ? 1 : -1;
+          const len = Math.sqrt(a);
+          hits.push({ x: hx, z: hz, dirX: (dx / len) * sign, dirZ: (dz / len) * sign });
+        }
+      }
+      return hits;
+    };
+
+    // 1. Collect drivable road perimeter entries (outer ring 212m, fallback 175m, plus far road endpoints)
+    for (const ringR of [212, 178]) {
+      for (let ri = 0; ri < roads.length; ri++) {
+        const r = roads[ri];
+        if (!r.drivable || !r.pts || r.pts.length < 2) continue;
+        for (let si = 0; si < r.pts.length - 1; si++) {
+          const hits = findRingCrossings(r.pts[si], r.pts[si + 1], ringR);
+          for (const h of hits) {
+            addUnique(roadEntries, { ...h, onRoad: true }, 26);
+          }
+        }
+      }
+      if (roadEntries.length >= 4) break;
+    }
+
+    // Supplement with far endpoints of drivable roads inside the navgrid (great for dense/clipped OSM towns)
+    if (roadEntries.length < 4) {
+      const candidates = [];
+      for (let ri = 0; ri < roads.length; ri++) {
+        const r = roads[ri];
+        if (!r.drivable || !r.pts || r.pts.length < 2) continue;
+        const first = r.pts[0];
+        const nextFirst = r.pts[1];
+        const last = r.pts[r.pts.length - 1];
+        const prevLast = r.pts[r.pts.length - 2];
+        for (const [ep, neighbor] of [[first, nextFirst], [last, prevLast]]) {
+          const dist = Math.hypot(ep.x, ep.z);
+          if (dist >= 115 && Math.abs(ep.x) <= 230 && Math.abs(ep.z) <= 230) {
+            const dx = neighbor.x - ep.x;
+            const dz = neighbor.z - ep.z;
+            const dl = Math.hypot(dx, dz) || 1;
+            candidates.push({ x: ep.x, z: ep.z, dirX: dx / dl, dirZ: dz / dl, dist, onRoad: true });
+          }
+        }
+      }
+      candidates.sort((a, b) => b.dist - a.dist);
+      for (const c of candidates) {
+        addUnique(roadEntries, c, 28);
+        if (roadEntries.length >= 8) break;
+      }
+    }
+
+    // Fallback off-road outer compass entries if an AO has virtually no mapped roads
+    if (roadEntries.length < 2) {
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2;
+        const px = Math.cos(ang) * 206;
+        const pz = Math.sin(ang) * 206;
+        const resolved = this._resolveWalkablePoint(px, pz, 2.4, true);
+        addUnique(roadEntries, {
+          x: resolved.x,
+          z: resolved.z,
+          dirX: -Math.cos(ang),
+          dirZ: -Math.sin(ang),
+          onRoad: false
+        }, 36);
+      }
+    }
+
+    // 2. Foot infiltration perimeter entries: road entries + footpath crossings + clear outer compass points
+    for (const re of roadEntries) {
+      addUnique(footEntries, { ...re }, 18);
+    }
+    for (let ri = 0; ri < roads.length; ri++) {
+      const r = roads[ri];
+      if (!r.pts || r.pts.length < 2) continue;
+      for (let si = 0; si < r.pts.length - 1; si++) {
+        const hits = findRingCrossings(r.pts[si], r.pts[si + 1], 204);
+        for (const h of hits) {
+          addUnique(footEntries, { ...h, onRoad: !!r.drivable }, 22);
+        }
+      }
+    }
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2 + 0.14;
+      const px = Math.cos(ang) * 206;
+      const pz = Math.sin(ang) * 206;
+      if (g) {
+        const cell = this._worldToNavCell(px, pz);
+        const wCell = this._findNearestWalkableCell(cell.gx, cell.gz, 8, false);
+        const wPos = this._navCellToWorld(wCell.gx, wCell.gz);
+        if (Math.hypot(wPos.x, wPos.z) > 175) {
+          addUnique(footEntries, {
+            x: wPos.x,
+            z: wPos.z,
+            dirX: -Math.cos(ang),
+            dirZ: -Math.sin(ang),
+            onRoad: false
+          }, 26);
+        }
+      }
+    }
+
+    this.roadEntries = roadEntries;
+    this.footEntries = footEntries.length > 0 ? footEntries : roadEntries;
+  }
+
+  _findRoadStagingPoint(targetX, targetZ, minDist = 38, maxDist = 82, preferFromX = 0, preferFromZ = 0) {
+    const g = this.navGrid;
+    if (!g) return new THREE.Vector2(targetX, targetZ);
+
+    let bestRoad = null;
+    let bestRoadScore = -Infinity;
+    let bestAny = null;
+    let bestAnyScore = -Infinity;
+
+    // Sample cells in the tactical ring around the target (step by 2 cells = 6m for speed)
+    const minGx = THREE.MathUtils.clamp(Math.floor((targetX - maxDist - g.min) / g.cellSize), 2, g.cols - 3);
+    const maxGx = THREE.MathUtils.clamp(Math.floor((targetX + maxDist - g.min) / g.cellSize), 2, g.cols - 3);
+    const minGz = THREE.MathUtils.clamp(Math.floor((targetZ - maxDist - g.min) / g.cellSize), 2, g.rows - 3);
+    const maxGz = THREE.MathUtils.clamp(Math.floor((targetZ + maxDist - g.min) / g.cellSize), 2, g.rows - 3);
+
+    const idealDist = (minDist + maxDist) * 0.5;
+
+    for (let gz = minGz; gz <= maxGz; gz += 2) {
+      const wz = g.min + (gz + 0.5) * g.cellSize;
+      if (Math.abs(wz) > 165) continue;
+      for (let gx = minGx; gx <= maxGx; gx += 2) {
+        const wx = g.min + (gx + 0.5) * g.cellSize;
+        if (Math.abs(wx) > 165) continue;
+        const idx = gz * g.cols + gx;
+        if (g.staticVehBlocked[idx] || g.dynVehBlocked[idx]) continue;
+
+        const d = Math.hypot(wx - targetX, wz - targetZ);
+        if (d < minDist || d > maxDist) continue;
+
+        // Slight bias toward the approach side so vehicles don't drive past the battle just to stop behind it
+        const dApproach = Math.hypot(wx - preferFromX, wz - preferFromZ);
+        const crowdPen = g.dynCrowdCost[idx] * 2.5;
+        const score = 100 - Math.abs(d - idealDist) * 0.85 - dApproach * 0.14 - crowdPen + (Math.random() * 14);
+
+        if (g.roadMask[idx] === 2) {
+          if (score > bestRoadScore) {
+            bestRoadScore = score;
+            bestRoad = new THREE.Vector2(wx, wz);
+          }
+        } else if (score > bestAnyScore) {
+          bestAnyScore = score;
+          bestAny = new THREE.Vector2(wx, wz);
+        }
+      }
+    }
+
+    if (bestRoad) return bestRoad;
+    if (bestAny) return bestAny;
+    const fallback = this._resolveWalkablePoint(targetX + 42, targetZ - 26, 2.5, true);
+    return new THREE.Vector2(fallback.x, fallback.z);
   }
 
   _worldToNavCell(x, z) {
@@ -1213,12 +1968,16 @@ export class AC130Simulator {
     };
   }
 
-  _findNearestWalkableCell(gx, gz, maxRadius = 12) {
+  _findNearestWalkableCell(gx, gz, maxRadius = 12, isVehicle = false, includeDynamic = true) {
     const g = this.navGrid;
-    if (!g.blocked[gz * g.cols + gx]) return { gx, gz };
+    const isBlockedIdx = (idx) => {
+      if (isVehicle) return g.staticVehBlocked[idx] || (includeDynamic && g.dynVehBlocked[idx]);
+      return g.staticBlocked[idx] || (includeDynamic && g.dynBlocked[idx]);
+    };
+    if (!isBlockedIdx(gz * g.cols + gx)) return { gx, gz };
     for (let r = 1; r <= maxRadius; r++) {
       let best = null;
-      let bestDistSq = Infinity;
+      let bestScore = Infinity;
       for (let dz = -r; dz <= r; dz++) {
         const nz = gz + dz;
         if (nz < 0 || nz >= g.rows) continue;
@@ -1226,10 +1985,12 @@ export class AC130Simulator {
           if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
           const nx = gx + dx;
           if (nx < 0 || nx >= g.cols) continue;
-          if (!g.blocked[nz * g.cols + nx]) {
-            const d2 = dx * dx + dz * dz;
-            if (d2 < bestDistSq) {
-              bestDistSq = d2;
+          const idx = nz * g.cols + nx;
+          if (!isBlockedIdx(idx)) {
+            const roadBonus = isVehicle && g.roadMask[idx] === 2 ? -2.0 : 0;
+            const sc = dx * dx + dz * dz + roadBonus;
+            if (sc < bestScore) {
+              bestScore = sc;
               best = { gx: nx, gz: nz };
             }
           }
@@ -1240,51 +2001,71 @@ export class AC130Simulator {
     return { gx, gz };
   }
 
-  _resolveWalkablePoint(x, z, pad = 1.65) {
-    const clampR = 174;
+  _resolveWalkablePoint(x, z, pad = 1.65, isVehicle = false, ignoreVehicle = null) {
+    const clampR = 232;
     const p = new THREE.Vector3(
       THREE.MathUtils.clamp(x, -clampR, clampR),
       0,
       THREE.MathUtils.clamp(z, -clampR, clampR)
     );
     this._resolveBuildingCollision(p, pad);
+    this._resolveVehicleObstacleCollision(p, isVehicle ? 2.2 : 1.0, null, ignoreVehicle);
     p.x = THREE.MathUtils.clamp(p.x, -clampR, clampR);
     p.z = THREE.MathUtils.clamp(p.z, -clampR, clampR);
-    if (this.navGrid && (this._isBlockedByBuilding(p.x, p.z, 1.35) || this._isBlockedByWater(p.x, p.z))) {
+    if (
+      this.navGrid &&
+      (this._isBlockedByBuilding(p.x, p.z, isVehicle ? 2.0 : 1.35) ||
+        this._isBlockedByWater(p.x, p.z) ||
+        this._isBlockedByVehicle(p.x, p.z, isVehicle ? 1.8 : 0.85, ignoreVehicle))
+    ) {
       const c = this._worldToNavCell(p.x, p.z);
-      const wCell = this._findNearestWalkableCell(c.gx, c.gz, 14);
+      const wCell = this._findNearestWalkableCell(c.gx, c.gz, 16, isVehicle, true);
       const wPos = this._navCellToWorld(wCell.gx, wCell.gz);
       p.x = wPos.x;
       p.z = wPos.z;
     }
-    p.y = getTerrainHeight(p.x, p.z);
+    p.y = this._getGroundHeight(p.x, p.z);
     return p;
   }
 
-  _hasNavLineOfSight(x0, z0, x1, z1) {
+  _hasNavLineOfSight(x0, z0, x1, z1, isVehicle = false, ignoreVehicle = null, stayOnRoad = false) {
     const dist = Math.hypot(x1 - x0, z1 - z0);
     if (dist < 0.2) return true;
-    const step = 1.5;
+    const step = isVehicle ? 2.0 : 1.5;
     const steps = Math.max(2, Math.ceil(dist / step));
     const g = this.navGrid;
+    const bldPad = isVehicle ? 2.0 : 1.35;
+    const vehPad = isVehicle ? 1.85 : 0.85;
     for (let i = 1; i < steps; i++) {
       const t = i / steps;
       const sx = x0 + (x1 - x0) * t;
       const sz = z0 + (z1 - z0) * t;
-      if (this._isBlockedByBuilding(sx, sz, 1.4)) return false;
+      if (this._isBlockedByBuilding(sx, sz, bldPad)) return false;
+      if (this._isBlockedByVehicle(sx, sz, vehPad, ignoreVehicle)) return false;
       if (g) {
         const cx = Math.floor((sx - g.min) / g.cellSize);
         const cz = Math.floor((sz - g.min) / g.cellSize);
-        if (cx >= 0 && cx < g.cols && cz >= 0 && cz < g.rows && g.blocked[cz * g.cols + cx]) {
-          return false;
+        if (cx >= 0 && cx < g.cols && cz >= 0 && cz < g.rows) {
+          const idx = cz * g.cols + cx;
+          if (isVehicle) {
+            if (g.staticVehBlocked[idx] || g.dynVehBlocked[idx]) return false;
+            if (stayOnRoad && g.roadMask[idx] < 2) return false;
+          } else {
+            if (g.staticBlocked[idx] || g.dynBlocked[idx]) return false;
+          }
         }
       }
     }
     return true;
   }
 
-  _findNavPath(startX, startZ, goalX, goalZ) {
-    const resolvedGoal = this._resolveWalkablePoint(goalX, goalZ, 1.6);
+  _findNavPath(startX, startZ, goalX, goalZ, options = {}) {
+    const isVehicle = options.mode === 'vehicle';
+    const ignoreVehicle = options.ignoreVehicle || null;
+
+    if (this.navDirty) this._refreshDynamicNavGrid();
+
+    const resolvedGoal = this._resolveWalkablePoint(goalX, goalZ, isVehicle ? 2.2 : 1.6, isVehicle, ignoreVehicle);
     const gxFinal = resolvedGoal.x;
     const gzFinal = resolvedGoal.z;
 
@@ -1292,19 +2073,20 @@ export class AC130Simulator {
       return [new THREE.Vector2(gxFinal, gzFinal)];
     }
 
-    if (this._hasNavLineOfSight(startX, startZ, gxFinal, gzFinal)) {
+    const g = this.navGrid;
+
+    // For infantry, quick straight-line shortcut when clear and short/uncrowded
+    if (!isVehicle && Math.hypot(gxFinal - startX, gzFinal - startZ) < 42 && this._hasNavLineOfSight(startX, startZ, gxFinal, gzFinal, false, null)) {
       return [new THREE.Vector2(gxFinal, gzFinal)];
     }
 
-    const g = this.navGrid;
     const sRaw = this._worldToNavCell(startX, startZ);
     const eRaw = this._worldToNavCell(gxFinal, gzFinal);
-    const sCell = this._findNearestWalkableCell(sRaw.gx, sRaw.gz, 10);
-    const eCell = this._findNearestWalkableCell(eRaw.gx, eRaw.gz, 10);
+    const sCell = this._findNearestWalkableCell(sRaw.gx, sRaw.gz, 12, isVehicle, true);
+    const eCell = this._findNearestWalkableCell(eRaw.gx, eRaw.gz, 12, isVehicle, true);
 
     const cols = g.cols;
     const rows = g.rows;
-    const total = cols * rows;
     const startIdx = sCell.gz * cols + sCell.gx;
     const goalIdx = eCell.gz * cols + eCell.gx;
 
@@ -1312,13 +2094,43 @@ export class AC130Simulator {
       return [new THREE.Vector2(gxFinal, gzFinal)];
     }
 
-    const gScore = new Float32Array(total);
-    gScore.fill(Infinity);
-    const cameFrom = new Int32Array(total);
-    cameFrom.fill(-1);
-    const closed = new Uint8Array(total);
+    // Collect grounded alive vehicles (excluding self) for exact vehicle-vs-vehicle pathing avoidance
+    const otherVehFps = [];
+    if (isVehicle) {
+      for (let i = 0; i < this.vehicles.length; i++) {
+        const ov = this.vehicles[i];
+        if (!ov.alive || ov === ignoreVehicle) continue;
+        const fp = this._getVehicleFootprint(ov);
+        if (fp.grounded) otherVehFps.push(fp);
+      }
+    }
 
-    // Binary min-heap storing [fScore, cellIdx] in parallel arrays for zero GC overhead
+    const staticArr = isVehicle ? g.staticVehBlocked : g.staticBlocked;
+    const dynArr = isVehicle ? g.dynVehBlocked : g.dynBlocked;
+    const roadArr = g.roadMask;
+    const crowdArr = g.dynCrowdCost;
+
+    const isCellBlocked = (idx, cx, cz) => {
+      if (idx === startIdx || idx === goalIdx) return false;
+      if (staticArr[idx] || dynArr[idx]) return true;
+      if (otherVehFps.length > 0) {
+        const wx = g.min + (cx + 0.5) * g.cellSize;
+        const wz = g.min + (cz + 0.5) * g.cellSize;
+        for (let k = 0; k < otherVehFps.length; k++) {
+          if (this._isPointInVehicleOBB(wx, wz, otherVehFps[k], 1.85)) return true;
+        }
+      }
+      return false;
+    };
+
+    const gScore = g.gScore;
+    const cameFrom = g.cameFrom;
+    const closed = g.closed;
+    gScore.fill(Infinity);
+    cameFrom.fill(-1);
+    closed.fill(0);
+
+    // Binary min-heap storing [fScore, cellIdx] in parallel arrays
     const heapIdx = [];
     const heapF = [];
     const pushHeap = (idx, f) => {
@@ -1359,10 +2171,11 @@ export class AC130Simulator {
       return top;
     };
 
+    const hScale = isVehicle ? 1.0 : 0.92;
     const octile = (ax, az, bx, bz) => {
       const dx = Math.abs(ax - bx);
       const dz = Math.abs(az - bz);
-      return Math.max(dx, dz) + (Math.SQRT2 - 1) * Math.min(dx, dz);
+      return (Math.max(dx, dz) + (Math.SQRT2 - 1) * Math.min(dx, dz)) * hScale;
     };
 
     gScore[startIdx] = 0;
@@ -1377,7 +2190,7 @@ export class AC130Simulator {
     let bestFallbackIdx = startIdx;
     let bestFallbackH = Infinity;
     let expansions = 0;
-    const maxExpansions = 6500;
+    const maxExpansions = isVehicle ? 12000 : 7500;
 
     while (heapIdx.length > 0 && expansions++ < maxExpansions) {
       const cur = popHeap();
@@ -1406,14 +2219,25 @@ export class AC130Simulator {
         if (nx < 0 || nx >= cols || nz < 0 || nz >= rows) continue;
 
         const nIdx = nz * cols + nx;
-        if (closed[nIdx] || g.blocked[nIdx]) continue;
+        if (closed[nIdx] || isCellBlocked(nIdx, nx, nz)) continue;
 
         // Strict no corner-cutting on diagonal steps
         if (dx !== 0 && dz !== 0) {
-          if (g.blocked[cz * cols + nx] || g.blocked[nz * cols + cx]) continue;
+          if (isCellBlocked(cz * cols + nx, nx, cz) || isCellBlocked(nz * cols + cx, cx, nz)) continue;
         }
 
-        const tentG = curG + dirs[d][2];
+        const rm = roadArr[nIdx];
+        let terrainMult;
+        if (isVehicle) {
+          // Strong road preference: stay on roads, swing off-road only to bypass wrecks or reach off-road goal
+          terrainMult = rm === 2 ? 1.0 : (rm === 1 ? 2.4 : 5.2);
+        } else {
+          // Infantry subtly prefers roads/paths and flows around NPC clusters & wrecks
+          terrainMult = rm === 2 ? 0.92 : (rm === 1 ? 0.96 : 1.0);
+        }
+
+        const crowdPen = crowdArr[nIdx] * (isVehicle ? 0.55 : 0.48);
+        const tentG = curG + dirs[d][2] * terrainMult + crowdPen;
         if (tentG < gScore[nIdx]) {
           gScore[nIdx] = tentG;
           cameFrom[nIdx] = cur;
@@ -1429,15 +2253,18 @@ export class AC130Simulator {
     }
 
     const rawPts = [];
+    const rawOnRoad = [];
     let trace = endIdx;
     while (trace !== -1 && trace !== startIdx) {
       const tx = trace % cols;
       const tz = (trace - tx) / cols;
       const wp = this._navCellToWorld(tx, tz);
       rawPts.push(new THREE.Vector2(wp.x, wp.z));
+      rawOnRoad.push(roadArr[trace] === 2);
       trace = cameFrom[trace];
     }
     rawPts.reverse();
+    rawOnRoad.reverse();
 
     if (rawPts.length === 0) {
       return [new THREE.Vector2(gxFinal, gzFinal)];
@@ -1446,15 +2273,18 @@ export class AC130Simulator {
       rawPts[rawPts.length - 1].set(gxFinal, gzFinal);
     }
 
-    // String-pull line-of-sight smoothing
+    // String-pull line-of-sight smoothing (for vehicles, preserve road curvature & avoid cutting off-road)
     const smooth = [];
     let anchorX = startX;
     let anchorZ = startZ;
+    let anchorRoad = roadArr[startIdx] === 2;
     let i = 0;
     while (i < rawPts.length) {
       let farthest = i;
-      for (let j = rawPts.length - 1; j > i; j--) {
-        if (this._hasNavLineOfSight(anchorX, anchorZ, rawPts[j].x, rawPts[j].y)) {
+      const maxJump = isVehicle ? Math.min(rawPts.length - 1, i + 10) : rawPts.length - 1;
+      for (let j = maxJump; j > i; j--) {
+        const stayOnRoad = isVehicle && anchorRoad && rawOnRoad[j];
+        if (this._hasNavLineOfSight(anchorX, anchorZ, rawPts[j].x, rawPts[j].y, isVehicle, ignoreVehicle, stayOnRoad)) {
           farthest = j;
           break;
         }
@@ -1462,6 +2292,7 @@ export class AC130Simulator {
       smooth.push(rawPts[farthest]);
       anchorX = rawPts[farthest].x;
       anchorZ = rawPts[farthest].y;
+      anchorRoad = rawOnRoad[farthest];
       i = farthest + 1;
     }
 
@@ -1539,10 +2370,152 @@ export class AC130Simulator {
     }
   }
 
+  /* -------------------------------------------------------------------
+     SMOOTH ENTITY FADE-IN SYSTEM (EDGE INFILTRATION & DISMOUNT)
+     ------------------------------------------------------------------- */
+  _beginEntityFadeIn(entity, duration = 2.4) {
+    if (!entity || !entity.model || !entity.model.root) return;
+    if (entity.fadeEntries) this._finishEntityFadeIn(entity);
+
+    const ownedMats = new Set(entity.model.mats ? Object.values(entity.model.mats) : []);
+    const tempMatByOrig = new Map();
+    const fadeEntries = [];
+
+    entity.model.root.traverse((obj) => {
+      if (!obj.isMesh || !obj.material) return;
+      const origMat = obj.material;
+      let tempMat = tempMatByOrig.get(origMat);
+      if (!tempMat) {
+        tempMat = ownedMats.has(origMat) ? origMat : origMat.clone();
+        tempMatByOrig.set(origMat, tempMat);
+        fadeEntries.push({
+          origMat,
+          tempMat,
+          owned: ownedMats.has(origMat),
+          meshes: [],
+          origTransparent: origMat.transparent,
+          origOpacity: origMat.opacity,
+          origDepthWrite: origMat.depthWrite,
+          origEmissiveIntensity: origMat.emissiveIntensity !== undefined ? origMat.emissiveIntensity : null
+        });
+      }
+      const entry = fadeEntries.find((e) => e.tempMat === tempMat);
+      if (entry) {
+        entry.meshes.push(obj);
+        obj.material = tempMat;
+      }
+    });
+
+    for (let i = 0; i < fadeEntries.length; i++) {
+      const fe = fadeEntries[i];
+      fe.tempMat.transparent = true;
+      fe.tempMat.opacity = 0;
+      fe.tempMat.depthWrite = false;
+      if (fe.origEmissiveIntensity !== null) {
+        fe.tempMat.emissiveIntensity = 0;
+      }
+      fe.tempMat.needsUpdate = true;
+    }
+
+    entity.fadeAlpha = 0;
+    entity.fadeDuration = Math.max(0.15, duration);
+    entity.fadeEntries = fadeEntries;
+  }
+
+  _updateEntityFade(entity, dt) {
+    if (!entity.fadeEntries) return;
+    entity.fadeAlpha = Math.min(1, (entity.fadeAlpha || 0) + dt / (entity.fadeDuration || 2.4));
+    const t = entity.fadeAlpha;
+    const eased = t * t * (3 - 2 * t);
+
+    for (let i = 0; i < entity.fadeEntries.length; i++) {
+      const fe = entity.fadeEntries[i];
+      fe.tempMat.opacity = eased * fe.origOpacity;
+      if (fe.origEmissiveIntensity !== null) {
+        fe.tempMat.emissiveIntensity = eased * fe.origEmissiveIntensity;
+      }
+      if (eased > 0.72 && !fe.tempMat.depthWrite) {
+        fe.tempMat.depthWrite = true;
+      }
+    }
+
+    if (entity.fadeAlpha >= 1) {
+      this._finishEntityFadeIn(entity);
+    }
+  }
+
+  _finishEntityFadeIn(entity) {
+    if (!entity || !entity.fadeEntries) return;
+    for (let i = 0; i < entity.fadeEntries.length; i++) {
+      const fe = entity.fadeEntries[i];
+      if (fe.owned) {
+        fe.origMat.transparent = fe.origTransparent;
+        fe.origMat.opacity = fe.origOpacity;
+        fe.origMat.depthWrite = fe.origDepthWrite;
+        if (fe.origEmissiveIntensity !== null) {
+          fe.origMat.emissiveIntensity = fe.origEmissiveIntensity;
+        }
+        fe.origMat.needsUpdate = true;
+      } else {
+        for (let m = 0; m < fe.meshes.length; m++) {
+          fe.meshes[m].material = fe.origMat;
+        }
+        fe.tempMat.dispose();
+      }
+    }
+    entity.fadeEntries = null;
+    entity.fadeAlpha = 1;
+  }
+
+  _getCombatFocalPoint() {
+    const aliveFriendlies = this.friendlies.filter((f) => f.alive && !f.boarded);
+    if (aliveFriendlies.length > 0) {
+      let cx = 0, cz = 0;
+      for (const f of aliveFriendlies) { cx += f.pos.x; cz += f.pos.z; }
+      return new THREE.Vector2(cx / aliveFriendlies.length, cz / aliveFriendlies.length);
+    }
+    return activeMap.waypoints.PHASE1.clone();
+  }
+
+  _pickPerimeterEntry(entries, preferNearX = null, preferNearZ = null, isVehicle = false) {
+    if (!entries || entries.length === 0) return null;
+    const scored = [];
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      // Avoid spawning vehicles directly on top of another vehicle or wreck
+      let blockedByVeh = false;
+      for (let vi = 0; vi < this.vehicles.length; vi++) {
+        const v = this.vehicles[vi];
+        const minClear = isVehicle ? 14 : 6;
+        if (Math.hypot(v.pos.x - e.x, v.pos.z - e.z) < minClear) {
+          blockedByVeh = true;
+          break;
+        }
+      }
+      if (blockedByVeh) continue;
+
+      let score = Math.random() * 45;
+      if (e.onRoad) score += isVehicle ? 35 : 10;
+
+      // Slightly prefer entries not dead-center inside the player's current reticle view
+      const distAim = Math.hypot(e.x - this.aimTarget.x, e.z - this.aimTarget.z);
+      score += Math.min(40, distAim * 0.16);
+
+      if (preferNearX !== null && preferNearZ !== null) {
+        const dPref = Math.hypot(e.x - preferNearX, e.z - preferNearZ);
+        score -= dPref * 0.22;
+      }
+      scored.push({ entry: e, score });
+    }
+    if (scored.length === 0) return entries[Math.floor(Math.random() * entries.length)];
+    scored.sort((a, b) => b.score - a.score);
+    const pool = Math.min(3, scored.length);
+    return scored[Math.floor(Math.random() * pool)].entry;
+  }
+
   _spawnSoldierUnit(role, x, z, extra = {}) {
-    const pos = new THREE.Vector3(x, getTerrainHeight(x, z), z);
-    this._resolveBuildingCollision(pos, 1.6);
-    pos.y = getTerrainHeight(pos.x, pos.z);
+    const resolved = this._resolveWalkablePoint(x, z, 1.4, false);
+    const pos = new THREE.Vector3(resolved.x, resolved.y, resolved.z);
 
     const model = this.assets.createSoldierModel(role);
     model.root.position.copy(pos);
@@ -1554,7 +2527,7 @@ export class AC130Simulator {
       role === 'rpg' ? 0.44 + Math.random() * 0.34 :
       0.20 + Math.random() * 0.52;
 
-    return {
+    const unit = {
       role,
       isFriendly: role === 'friendly',
       alive: true,
@@ -1563,12 +2536,19 @@ export class AC130Simulator {
       maxHp: role === 'friendly' ? 140 : 60,
       pos,
       vel: new THREE.Vector3(),
-      yaw: 0,
+      yaw: extra.yaw || 0,
       speed: role === 'friendly' ? 4.4 : 3.5 + Math.random() * 0.9,
       walkPhase: Math.random() * Math.PI * 2,
       fireCooldown: 0.8 + Math.random() * 1.4,
       flashTimer: 0,
       deathAge: 0,
+      fadeAlpha: 1,
+      fadeEntries: null,
+      route: [],
+      routeIdx: 0,
+      repathTimer: 0.4 + Math.random() * 2.2,
+      stuckTimer: 0,
+      stuckCheckPos: new THREE.Vector2(pos.x, pos.z),
       // Morale / Physical Panic Reaction State
       bravery,
       stress: 0,
@@ -1596,46 +2576,145 @@ export class AC130Simulator {
       model,
       ...extra
     };
+
+    if (extra.fadeInDuration && extra.fadeInDuration > 0) {
+      this._beginEntityFadeIn(unit, extra.fadeInDuration);
+    }
+    return unit;
   }
 
-  _spawnEnemySquad(cx, cz, count = 4, includeRpg = false) {
+  _spawnEnemySquad(cx, cz, count = 4, includeRpg = false, opts = {}) {
+    const focal = this._getCombatFocalPoint();
+    const spawned = [];
     for (let i = 0; i < count; i++) {
       const ang = (i / count) * Math.PI * 2 + Math.random() * 0.6;
-      const dist = 2.5 + Math.random() * 5.0;
+      const dist = 2.2 + Math.random() * 4.4;
       let sx = cx + Math.cos(ang) * dist;
       let sz = cz + Math.sin(ang) * dist;
-      if (this._isBlockedByBuilding(sx, sz, 2.2)) {
-        sx = cx + Math.cos(ang + Math.PI) * 6.0;
-        sz = cz + Math.sin(ang + Math.PI) * 6.0;
-      }
+      const resolved = this._resolveWalkablePoint(sx, sz, 1.5, false);
       const role = includeRpg && i === 0 ? 'rpg' : 'rifleman';
-      this.enemies.push(this._spawnSoldierUnit(role, sx, sz));
+      const yaw = Math.atan2(focal.x - resolved.x, focal.y - resolved.z);
+      const unit = this._spawnSoldierUnit(role, resolved.x, resolved.z, {
+        yaw,
+        fadeInDuration: opts.fadeInDuration || 0
+      });
+      if (opts.goalX !== undefined && opts.goalZ !== undefined) {
+        unit.route = this._findNavPath(unit.pos.x, unit.pos.z, opts.goalX, opts.goalZ);
+        unit.routeIdx = 0;
+      }
+      this.enemies.push(unit);
+      spawned.push(unit);
+    }
+    this.navDirty = true;
+    return spawned;
+  }
+
+  _spawnEdgeInfantrySquad(count = 4, includeRpg = false, preferNearX = null, preferNearZ = null) {
+    const entry = this._pickPerimeterEntry(this.footEntries, preferNearX, preferNearZ, false);
+    if (!entry) return;
+
+    const focal = this._getCombatFocalPoint();
+    const inX = entry.dirX;
+    const inZ = entry.dirZ;
+    const perpX = -inZ;
+    const perpZ = inX;
+    const baseYaw = Math.atan2(inX, inZ);
+
+    // Compute shared A* approach path from outer perimeter toward the combat zone
+    const sharedPath = this._findNavPath(entry.x, entry.z, focal.x, focal.y);
+
+    for (let i = 0; i < count; i++) {
+      // Staggered marching column/wedge moving inward from the map edge
+      const row = Math.floor(i / 2);
+      const side = (i % 2 === 0 ? -1 : 1) * (1.5 + Math.random() * 1.4);
+      const trailBack = row * 3.2 + Math.random() * 1.2;
+      const sx = entry.x - inX * trailBack + perpX * side;
+      const sz = entry.z - inZ * trailBack + perpZ * side;
+      const role = includeRpg && i === 0 ? 'rpg' : 'rifleman';
+      const unit = this._spawnSoldierUnit(role, sx, sz, {
+        yaw: baseYaw,
+        fadeInDuration: 2.3 + Math.random() * 0.6,
+        route: sharedPath.map((p) => p.clone()),
+        routeIdx: 0,
+        repathTimer: 2.2 + Math.random() * 2.0
+      });
+      this.enemies.push(unit);
+    }
+
+    this.navDirty = true;
+    if (this.elapsed - this.lastEdgeRadioTime > 16) {
+      this.lastEdgeRadioTime = this.elapsed;
+      this._addRadio('OVERLORD', 'FLIR tracking hostile infantry squad moving in from the outer perimeter.');
     }
   }
 
-  _spawnVehicle(type = 'technical') {
-    const paths = activeMap.vehiclePaths;
-    const rawPath = paths[Math.floor(Math.random() * paths.length)];
-    const path = rawPath.map((v) => v.clone());
-    const start = path[0];
+  _planVehicleRoute(v, goalX, goalZ) {
+    if (this.navDirty) this._refreshDynamicNavGrid();
+    const path = this._findNavPath(v.pos.x, v.pos.z, goalX, goalZ, {
+      mode: 'vehicle',
+      ignoreVehicle: v
+    });
+    v.goal.set(goalX, goalZ);
+    v.path = path && path.length > 0 ? path : [new THREE.Vector2(goalX, goalZ)];
+    v.pathIdx = 0;
+    v.stuckTimer = 0;
+    v.blockedTimer = 0;
+    v.replanCooldown = 1.4;
+    if (!v.stuckCheckPos) v.stuckCheckPos = new THREE.Vector2(v.pos.x, v.pos.z);
+    else v.stuckCheckPos.set(v.pos.x, v.pos.z);
+  }
+
+  _spawnVehicle(type = 'technical', opts = {}) {
+    const focal = this._getCombatFocalPoint();
+    const preferX = opts.preferNearX !== undefined ? opts.preferNearX : null;
+    const preferZ = opts.preferNearZ !== undefined ? opts.preferNearZ : null;
+
+    let entry = this._pickPerimeterEntry(this.roadEntries, preferX, preferZ, true);
+    if (!entry) {
+      const paths = activeMap.vehiclePaths;
+      const rawPath = paths[Math.floor(Math.random() * paths.length)];
+      const s = rawPath[0];
+      const n = rawPath[1] || new THREE.Vector2(0, 0);
+      const dx = n.x - s.x;
+      const dz = n.y - s.y;
+      const dl = Math.hypot(dx, dz) || 1;
+      entry = { x: s.x, z: s.y, dirX: dx / dl, dirZ: dz / dl, onRoad: true };
+    }
+
+    const resolvedStart = this._resolveWalkablePoint(entry.x, entry.z, 2.4, true);
+    const pos = new THREE.Vector3(resolvedStart.x, resolvedStart.y, resolvedStart.z);
     const model = type === 'cargo'
       ? this.assets.createCargoTruckModel()
       : this.assets.createTechnicalModel();
 
-    const pos = new THREE.Vector3(start.x, getTerrainHeight(start.x, start.y), start.y);
-    this._resolveBuildingCollision(pos, 3.0);
-    pos.y = getTerrainHeight(pos.x, pos.z);
     model.root.position.copy(pos);
     this.entityGroup.add(model.root);
+
+    // Choose a realistic on-road drop-off or firing staging point near the battle
+    const goalTargetX = opts.targetX !== undefined ? opts.targetX : focal.x;
+    const goalTargetZ = opts.targetZ !== undefined ? opts.targetZ : focal.y;
+    const minDist = type === 'cargo' ? 46 : 36;
+    const maxDist = type === 'cargo' ? 86 : 74;
+    const stagingGoal = this._findRoadStagingPoint(goalTargetX, goalTargetZ, minDist, maxDist, pos.x, pos.z);
+
+    // Build passenger manifest for troop transports
+    const cargoManifest = [];
+    if (type === 'cargo') {
+      const troopCount = opts.count || (4 + (Math.random() < 0.45 ? 1 : 0));
+      const includeRpg = opts.includeRpg !== undefined ? opts.includeRpg : (Math.random() < 0.55);
+      for (let i = 0; i < troopCount; i++) {
+        cargoManifest.push(includeRpg && i === 0 ? 'rpg' : 'rifleman');
+      }
+    }
 
     const v = {
       type,
       alive: true,
-      state: 'DRIVING',
+      state: 'DRIVING', // DRIVING | DISMOUNTING | ENGAGING | PARKED | WRECK
       hp: type === 'cargo' ? 210 : 155,
       pos,
       vel: new THREE.Vector3(),
-      yaw: 0,
+      yaw: Math.atan2(entry.dirX, entry.dirZ),
       pitch: 0,
       roll: 0,
       angVel: new THREE.Vector3(), // x: pitchVel, y: yawVel, z: rollVel
@@ -1644,18 +2723,54 @@ export class AC130Simulator {
       halfW: type === 'cargo' ? 1.55 : 1.25,
       halfL: type === 'cargo' ? 4.2 : 3.0,
       height: type === 'cargo' ? 3.5 : 2.35,
-      speed: type === 'cargo' ? 9.5 : 13.5,
-      path,
-      pathIdx: 1,
+      speed: type === 'cargo' ? 9.6 : 13.5,
+      currentSpeed: type === 'cargo' ? 6.5 : 9.2,
+      goal: stagingGoal.clone(),
+      path: [],
+      pathIdx: 0,
+      stuckTimer: 0,
+      blockedTimer: 0,
+      collisionBlocked: false,
+      replanCooldown: 0,
+      repositionTimer: 10 + Math.random() * 6,
+      stuckCheckPos: new THREE.Vector2(pos.x, pos.z),
       fireCooldown: 1.5,
       flashTimer: 0,
       dismounted: false,
+      tailgateOpen: false,
+      cargoManifest,
+      dismountTimer: 0,
+      fadeAlpha: 1,
+      fadeEntries: null,
       wreckAge: 0,
       smokeTimer: 0,
       model
     };
+
+    this._planVehicleRoute(v, stagingGoal.x, stagingGoal.y);
+    if (v.path.length > 0) {
+      const firstWp = v.path[0];
+      const dx = firstWp.x - v.pos.x;
+      const dz = firstWp.y - v.pos.z;
+      if (Math.hypot(dx, dz) > 1.0) {
+        v.yaw = Math.atan2(dx, dz);
+      }
+    }
+    model.root.rotation.set(0, v.yaw, 0, 'YXZ');
+
+    // Smooth fade-in while already rolling inward from the map edge
+    this._beginEntityFadeIn(v, 2.5);
+
     this.vehicles.push(v);
-    this._addRadio('OVERLORD', `Hostile ${type === 'cargo' ? '6x6 troop truck' : 'armed technical'} inbound on perimeter road.`);
+    this.navDirty = true;
+    const roadDesc = entry.onRoad ? 'on perimeter road' : 'from outer perimeter';
+    this._addRadio(
+      'OVERLORD',
+      type === 'cargo'
+        ? `Hostile 6x6 troop transport inbound ${roadDesc} — intercept before dismount!`
+        : `Hostile armed technical inbound ${roadDesc}.`
+    );
+    return v;
   }
 
   _spawnExtractionHeli() {
@@ -1714,26 +2829,45 @@ export class AC130Simulator {
       this.orbitCenter.z = THREE.MathUtils.lerp(this.orbitCenter.z, 0, dt * 0.2);
     }
 
+    // Refresh dynamic obstacle & NPC crowd-cost navgrid layer at 4 Hz (or immediately when dirty)
+    this.navRefreshTimer -= dt;
+    if (this.navDirty || this.navRefreshTimer <= 0) {
+      this._refreshDynamicNavGrid();
+      this.navRefreshTimer = 0.25;
+    }
+
     this.spawnTimer -= dt;
     const aliveEnemies = this.enemies.filter((e) => e.alive).length;
     const maxEnemies = this.endlessMode ? 24 : 14 + this.phase * 3;
+    const aliveVeh = this.vehicles.filter((v) => v.alive).length;
+    const maxVeh = this.endlessMode ? 4 : 3;
     if (this.spawnTimer <= 0 && aliveEnemies < maxEnemies) {
-      this.spawnTimer = this.endlessMode ? 7.5 : 10.5 - this.phase * 1.4;
-      const pt = activeMap.ambushPoints[Math.floor(Math.random() * activeMap.ambushPoints.length)];
-      this._spawnEnemySquad(pt.x, pt.y, 3 + Math.floor(Math.random() * 2), Math.random() < 0.38);
+      this.spawnTimer = this.endlessMode ? 8.0 : 11.2 - this.phase * 1.4;
+      const troopCount = 3 + Math.floor(Math.random() * 2);
+      const includeRpg = Math.random() < 0.42;
+      // Realistic reinforcements: either ride in on a 6x6 troop transport along roads, or infiltrate on foot from the outer edge
+      if (aliveVeh < maxVeh && Math.random() < 0.44) {
+        this._spawnVehicle('cargo', { count: troopCount + 1, includeRpg });
+        this.vehicleTimer = Math.max(this.vehicleTimer, 11.0);
+      } else {
+        this._spawnEdgeInfantrySquad(troopCount, includeRpg);
+      }
     }
 
     this.vehicleTimer -= dt;
-    const aliveVeh = this.vehicles.filter((v) => v.alive).length;
-    if (this.vehicleTimer <= 0 && aliveVeh < (this.endlessMode ? 3 : 2)) {
+    const currentAliveVeh = this.vehicles.filter((v) => v.alive).length;
+    if (this.vehicleTimer <= 0 && currentAliveVeh < maxVeh) {
       this.vehicleTimer = this.endlessMode ? 17 : 22;
-      this._spawnVehicle(Math.random() < 0.36 ? 'cargo' : 'technical');
+      const pickCargo = aliveEnemies < maxEnemies && Math.random() < 0.36;
+      this._spawnVehicle(pickCargo ? 'cargo' : 'technical');
     }
 
     this._updateMissionPhases(dt, aliveFriendlies);
     this._updateFriendlies(dt);
     this._updateEnemies(dt);
     this._updateVehicles(dt);
+    this._resolveVehicleVsVehicleCollisions(dt);
+    this._resolveSoldierCollisions();
     this._updateDebris(dt);
     this._updateHeli(dt);
     this._updateProjectilesAndVfx(dt);
@@ -1788,7 +2922,12 @@ export class AC130Simulator {
           this._planSquadToTarget(activeMap.waypoints.PHASE2.x, activeMap.waypoints.PHASE2.y, true);
         }
         this._addRadio('ALPHA 1-1', 'Objective Alpha reached! Pushing toward Compound Bravo. Keep eyes on the flanks.');
-        this._spawnEnemySquad(activeMap.waypoints.PHASE2.x + 18, activeMap.waypoints.PHASE2.y + 12, 4, true);
+        const p2 = activeMap.waypoints.PHASE2;
+        if (this.vehicles.filter((v) => v.alive).length < 3) {
+          this._spawnVehicle('cargo', { count: 4, includeRpg: true, preferNearX: p2.x + 60, preferNearZ: p2.y + 40, targetX: p2.x, targetZ: p2.y });
+        } else {
+          this._spawnEdgeInfantrySquad(4, true, p2.x + 60, p2.y + 40);
+        }
         this._updateMissionHUD();
       }
     } else if (this.phase === 2) {
@@ -1848,7 +2987,7 @@ export class AC130Simulator {
       let nearestEnemy = null;
       let minD = 56;
       for (const e of this.enemies) {
-        if (!e.alive) continue;
+        if (!e.alive || (e.fadeAlpha !== undefined && e.fadeAlpha < 0.35)) continue;
         const d = f.pos.distanceTo(e.pos);
         if (d < minD) { minD = d; nearestEnemy = e; }
       }
@@ -1859,8 +2998,9 @@ export class AC130Simulator {
 
       if (f.panicState === 'PRONE_COVER' || f.panicState === 'FLINCH' || f.panicState === 'CROUCH_PINNED') {
         moving = false;
+        this._resolveVehicleObstacleCollision(f.pos, 0.85, null, null, f.pos.y);
         this._resolveBuildingCollision(f.pos, 1.2);
-        f.pos.y = getTerrainHeight(f.pos.x, f.pos.z);
+        f.pos.y = this._getGroundHeight(f.pos.x, f.pos.z);
       } else if (f.panicState === 'FLEE') {
         // Tactical break-contact dash away from danger-close threat
         moving = true;
@@ -1966,11 +3106,16 @@ export class AC130Simulator {
   _updateEnemies(dt) {
     const aliveFriendlies = this.friendlies.filter((f) => f.alive && !f.boarded);
     const fallbackPoint = new THREE.Vector3(activeMap.waypoints.PHASE1.x, 0, activeMap.waypoints.PHASE1.y);
+    let repathsThisFrame = 0;
 
     for (const e of this.enemies) {
       if (!e.alive) {
         this._updateDeadSoldier(e, dt);
         continue;
+      }
+
+      if (e.fadeEntries) {
+        this._updateEntityFade(e, dt);
       }
 
       // Stress decay & physical panic countdown
@@ -1981,8 +3126,9 @@ export class AC130Simulator {
       }
 
       if (e.panicState === 'PRONE_COVER' || e.panicState === 'FLINCH' || e.panicState === 'CROUCH_PINNED') {
+        this._resolveVehicleObstacleCollision(e.pos, 0.85, null, null, e.pos.y);
         this._resolveBuildingCollision(e.pos, 1.2);
-        e.pos.y = getTerrainHeight(e.pos.x, e.pos.z);
+        e.pos.y = this._getGroundHeight(e.pos.x, e.pos.z);
         this._animateSoldier(e, false, dt);
         continue;
       }
@@ -2012,23 +3158,66 @@ export class AC130Simulator {
         minD = Math.hypot(targetPos.x - e.pos.x, targetPos.z - e.pos.z);
       }
 
-      const dx = targetPos.x - e.pos.x;
-      const dz = targetPos.z - e.pos.z;
+      const dxGoal = targetPos.x - e.pos.x;
+      const dzGoal = targetPos.z - e.pos.z;
 
       const engageRange = target ? (e.role === 'rpg' ? 48 : 34) : 14;
       let moving = false;
       if (minD > engageRange) {
         moving = true;
-        this._moveSoldierWithAvoidance(e, dx, dz, e.speed * dt);
+
+        // Budgeted A* navpath planning so enemies route around buildings, destroyed cars & congested chokes
+        e.repathTimer = (e.repathTimer !== undefined ? e.repathTimer : 0) - dt;
+        const needsRoute = !e.route || e.route.length === 0 || e.routeIdx >= e.route.length;
+        if ((needsRoute || e.repathTimer <= 0) && repathsThisFrame < 3) {
+          repathsThisFrame++;
+          e.route = this._findNavPath(e.pos.x, e.pos.z, targetPos.x, targetPos.z);
+          e.routeIdx = 0;
+          e.repathTimer = 2.6 + Math.random() * 1.8;
+        }
+
+        let moveDx = dxGoal;
+        let moveDz = dzGoal;
+        if (e.route && e.routeIdx < e.route.length) {
+          let wp = e.route[e.routeIdx];
+          let dWp = Math.hypot(wp.x - e.pos.x, wp.y - e.pos.z);
+          while (dWp < 2.8 && e.routeIdx < e.route.length - 1) {
+            e.routeIdx++;
+            wp = e.route[e.routeIdx];
+            dWp = Math.hypot(wp.x - e.pos.x, wp.y - e.pos.z);
+          }
+          moveDx = wp.x - e.pos.x;
+          moveDz = wp.y - e.pos.z;
+        }
+
+        this._moveSoldierWithAvoidance(e, moveDx, moveDz, e.speed * dt);
         e.walkPhase += dt * 8.5;
+
+        // Stuck detector: force replan if blocked by a fresh wreck or corner
+        e.stuckTimer = (e.stuckTimer || 0) + dt;
+        if (!e.stuckCheckPos) e.stuckCheckPos = new THREE.Vector2(e.pos.x, e.pos.z);
+        if (e.stuckTimer >= 1.5) {
+          const moved = Math.hypot(e.pos.x - e.stuckCheckPos.x, e.pos.z - e.stuckCheckPos.y);
+          if (moved < 1.1 && repathsThisFrame < 4) {
+            repathsThisFrame++;
+            e.route = this._findNavPath(e.pos.x, e.pos.z, targetPos.x, targetPos.z);
+            e.routeIdx = 0;
+            e.repathTimer = 2.2;
+          }
+          e.stuckTimer = 0;
+          e.stuckCheckPos.set(e.pos.x, e.pos.z);
+        }
       } else {
-        e.yaw = Math.atan2(dx, dz);
+        e.yaw = Math.atan2(dxGoal, dzGoal);
+        e.stuckTimer = 0;
+        if (e.stuckCheckPos) e.stuckCheckPos.set(e.pos.x, e.pos.z);
+        this._resolveVehicleObstacleCollision(e.pos, 0.85, null, null, e.pos.y);
         this._resolveBuildingCollision(e.pos, 1.2);
-        e.pos.y = getTerrainHeight(e.pos.x, e.pos.z);
+        e.pos.y = this._getGroundHeight(e.pos.x, e.pos.z);
       }
 
       e.fireCooldown -= dt;
-      if (target && minD < engageRange + 16 && e.fireCooldown <= 0) {
+      if (target && (e.fadeAlpha === undefined || e.fadeAlpha > 0.45) && minD < engageRange + 16 && e.fireCooldown <= 0) {
         e.fireCooldown = e.role === 'rpg' ? 4.2 + Math.random() * 1.8 : 1.15 + Math.random() * 1.1;
         e.flashTimer = e.role === 'rpg' ? 0.16 : 0.08;
         this._spawnSmallArmsTracer(e.pos, target.pos, e.role === 'rpg');
@@ -2138,9 +3327,10 @@ export class AC130Simulator {
     v.roll += v.angVel.z * dt;
     v.angVel.multiplyScalar(Math.max(0, 1 - dt * 1.15));
 
-    // Bounce off buildings (no clipping through walls!)
+    // Bounce off buildings & other vehicles (no clipping through walls or wrecks!)
     const hitWall = this._resolveBuildingCollision(v.pos, v.halfW + 0.6, v.vel, v.pos.y);
-    if (hitWall) {
+    const hitVeh = this._resolveVehicleObstacleCollision(v.pos, v.halfW + 0.5, v.vel, v, v.pos.y);
+    if (hitWall || hitVeh.hit) {
       v.angVel.y += (Math.random() - 0.5) * 3.5;
       v.angVel.z += (Math.random() - 0.5) * 2.8;
     }
@@ -2159,7 +3349,7 @@ export class AC130Simulator {
       }
     }
 
-    const gy = getTerrainHeight(v.pos.x, v.pos.z);
+    const gy = this._getGroundHeight(v.pos.x, v.pos.z);
     const lowestWorldY = v.pos.y + minLocalY;
     if (lowestWorldY <= gy) {
       v.pos.y += gy - lowestWorldY;
@@ -2187,6 +3377,7 @@ export class AC130Simulator {
         v.roll = snapRoll;
         v.pitch = snapPitch;
         v.physSleeping = true;
+        this.navDirty = true;
       }
     }
 
@@ -2216,6 +3407,7 @@ export class AC130Simulator {
     // Full 3D rigid-body launch / flip impulse (works on kill AND on already-destroyed wrecks!)
     const power = (wpn.id === 0 ? 22.0 : (wpn.id === 1 ? 11.5 : 4.2)) * falloff / v.mass;
     v.physSleeping = false;
+    this.navDirty = true;
     v.vel.x += awayX * power * (0.75 + Math.random() * 0.4);
     v.vel.z += awayZ * power * (0.75 + Math.random() * 0.4);
     v.vel.y += power * (0.58 + Math.random() * 0.35) + (isKillBlow ? 3.5 : 1.0);
@@ -2259,7 +3451,8 @@ export class AC130Simulator {
       d.vel.y -= 20 * dt;
       d.pos.addScaledVector(d.vel, dt);
       this._resolveBuildingCollision(d.pos, 0.45, d.vel, d.pos.y);
-      const gy = getTerrainHeight(d.pos.x, d.pos.z) + 0.15;
+      this._resolveVehicleObstacleCollision(d.pos, 0.45, d.vel, null, d.pos.y);
+      const gy = this._getGroundHeight(d.pos.x, d.pos.z) + 0.15;
       if (d.pos.y <= gy) {
         d.pos.y = gy;
         d.vel.y = Math.abs(d.vel.y) > 2 ? -d.vel.y * 0.35 : 0;
@@ -2279,6 +3472,8 @@ export class AC130Simulator {
 
   _updateVehicles(dt) {
     const aliveFriendlies = this.friendlies.filter((f) => f.alive && !f.boarded);
+    const focal = this._getCombatFocalPoint();
+
     for (const v of this.vehicles) {
       if (!v.alive) {
         v.wreckAge += dt;
@@ -2291,44 +3486,215 @@ export class AC130Simulator {
         continue;
       }
 
+      if (v.fadeEntries) {
+        this._updateEntityFade(v, dt);
+      }
+
       // Smoothly damp suspension rock back to level while driving
       v.pitch = THREE.MathUtils.lerp(v.pitch, 0, dt * 5.0);
       v.roll = THREE.MathUtils.lerp(v.roll, 0, dt * 5.0);
+      v.replanCooldown = Math.max(0, (v.replanCooldown || 0) - dt);
       let steerAngle = 0;
       let isMoving = false;
 
-      if (v.state === 'DRIVING' && v.pathIdx < v.path.length) {
-        const wp = v.path[v.pathIdx];
-        const dx = wp.x - v.pos.x;
-        const dz = wp.y - v.pos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < 4.5) {
-          v.pathIdx++;
-          if (v.pathIdx >= v.path.length) {
-            v.state = 'ENGAGING';
-            if (v.type === 'cargo' && !v.dismounted) {
-              v.dismounted = true;
-              if (v.model.troopGroup) v.model.troopGroup.visible = false;
-              this._spawnEnemySquad(v.pos.x - 4, v.pos.z - 4, 5, true);
-              this._addRadio('ALPHA 1-1', 'Hostile infantry dismounting from cargo truck!');
-            }
+      if (v.state === 'DRIVING') {
+        if (!v.path || v.pathIdx >= v.path.length) {
+          if (v.type === 'cargo' && !v.dismounted) {
+            v.state = 'DISMOUNTING';
+            v.tailgateOpen = true;
+            v.dismountTimer = 0.55;
+            v.currentSpeed = 0;
+            this.navDirty = true;
+            this._addRadio('ALPHA 1-1', 'Hostile 6x6 halted — infantry dismounting from rear tailgate!');
+          } else {
+            v.state = v.type === 'cargo' ? 'PARKED' : 'ENGAGING';
+            v.currentSpeed = 0;
+            this.navDirty = true;
           }
         } else {
-          isMoving = true;
-          const targetYaw = Math.atan2(dx, dz);
-          let diff = targetYaw - v.yaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          steerAngle = THREE.MathUtils.clamp(diff * 1.15, -0.52, 0.52);
-          v.yaw += diff * Math.min(1, dt * 4.5);
+          // Advance past close intermediate waypoints smoothly
+          let wp = v.path[v.pathIdx];
+          let dx = wp.x - v.pos.x;
+          let dz = wp.y - v.pos.z;
+          let dist = Math.hypot(dx, dz);
+          const isFinalWp = v.pathIdx === v.path.length - 1;
+          const arriveDist = isFinalWp ? 5.2 : 4.6;
 
-          v.pos.x += Math.sin(v.yaw) * v.speed * dt;
-          v.pos.z += Math.cos(v.yaw) * v.speed * dt;
-          this._resolveBuildingCollision(v.pos, v.halfW + 0.8);
-          v.pos.y = getTerrainHeight(v.pos.x, v.pos.z);
+          while (dist < arriveDist && v.pathIdx < v.path.length - 1) {
+            v.pathIdx++;
+            wp = v.path[v.pathIdx];
+            dx = wp.x - v.pos.x;
+            dz = wp.y - v.pos.z;
+            dist = Math.hypot(dx, dz);
+          }
 
-          for (const w of v.model.wheels) {
-            w.rotation.x += v.speed * dt * 1.4;
+          if (v.pathIdx >= v.path.length - 1 && dist < 5.2) {
+            if (v.type === 'cargo' && !v.dismounted) {
+              v.state = 'DISMOUNTING';
+              v.tailgateOpen = true;
+              v.dismountTimer = 0.55;
+              v.currentSpeed = 0;
+              this.navDirty = true;
+              this._addRadio('ALPHA 1-1', 'Hostile 6x6 halted — infantry dismounting from rear tailgate!');
+            } else {
+              v.state = v.type === 'cargo' ? 'PARKED' : 'ENGAGING';
+              v.currentSpeed = 0;
+              this.navDirty = true;
+            }
+          } else {
+            // Look ahead along vehicle heading for wrecks, other vehicles, or buildings
+            const fwdX = Math.sin(v.yaw);
+            const fwdZ = Math.cos(v.yaw);
+            const probeNearX = v.pos.x + fwdX * (v.halfL + 3.2);
+            const probeNearZ = v.pos.z + fwdZ * (v.halfL + 3.2);
+            const probeFarX = v.pos.x + fwdX * (v.halfL + 8.5);
+            const probeFarZ = v.pos.z + fwdZ * (v.halfL + 8.5);
+
+            const nearBlocked =
+              this._isBlockedByVehicle(probeNearX, probeNearZ, v.halfW + 0.55, v) ||
+              this._isBlockedByBuilding(probeNearX, probeNearZ, v.halfW + 0.45);
+            const farBlocked =
+              this._isBlockedByVehicle(probeFarX, probeFarZ, v.halfW + 0.65, v) ||
+              this._isBlockedByBuilding(probeFarX, probeFarZ, v.halfW + 0.55);
+
+            // Re-plan road/bypass A* path if a wreck or other vehicle blocks the lane ahead
+            if ((nearBlocked || farBlocked || v.collisionBlocked) && v.replanCooldown <= 0) {
+              this._refreshDynamicNavGrid();
+              this._planVehicleRoute(v, v.goal.x, v.goal.y);
+              v.collisionBlocked = false;
+              if (v.path && v.pathIdx < v.path.length) {
+                wp = v.path[v.pathIdx];
+                dx = wp.x - v.pos.x;
+                dz = wp.y - v.pos.z;
+                dist = Math.hypot(dx, dz);
+              }
+            }
+
+            // Compute desired yaw with local steering nudges around close obstacles/wrecks
+            let desiredYaw = Math.atan2(dx, dz);
+            if (nearBlocked) {
+              const offsets = [0.65, -0.65, 1.2, -1.2];
+              for (let oi = 0; oi < offsets.length; oi++) {
+                const testYaw = desiredYaw + offsets[oi];
+                const tx = v.pos.x + Math.sin(testYaw) * (v.halfL + 4.2);
+                const tz = v.pos.z + Math.cos(testYaw) * (v.halfL + 4.2);
+                if (
+                  !this._isBlockedByVehicle(tx, tz, v.halfW + 0.5, v) &&
+                  !this._isBlockedByBuilding(tx, tz, v.halfW + 0.5)
+                ) {
+                  desiredYaw = testYaw;
+                  break;
+                }
+              }
+            }
+
+            let diff = desiredYaw - v.yaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            steerAngle = THREE.MathUtils.clamp(diff * 1.15, -0.56, 0.56);
+            v.yaw += diff * Math.min(1, dt * 4.4);
+
+            // Smooth target speed: slow for sharp turns, final approach, or blocked lane
+            const turnFactor = THREE.MathUtils.clamp(1 - Math.abs(diff) * 0.42, 0.35, 1.0);
+            const finalGoalDist = Math.hypot(v.goal.x - v.pos.x, v.goal.y - v.pos.z);
+            const approachFactor = finalGoalDist < 16 ? THREE.MathUtils.clamp(finalGoalDist / 16, 0.32, 1.0) : 1.0;
+            let targetSpeed = v.speed * turnFactor * approachFactor;
+            if (nearBlocked || v.collisionBlocked) targetSpeed *= 0.25;
+
+            v.currentSpeed = THREE.MathUtils.lerp(v.currentSpeed || 0, targetSpeed, Math.min(1, dt * 4.5));
+            v.collisionBlocked = false;
+
+            if (v.currentSpeed > 0.35) {
+              isMoving = true;
+              v.pos.x += Math.sin(v.yaw) * v.currentSpeed * dt;
+              v.pos.z += Math.cos(v.yaw) * v.currentSpeed * dt;
+              this._resolveBuildingCollision(v.pos, v.halfW + 0.65);
+              const vehColl = this._resolveVehicleObstacleCollision(v.pos, v.halfW + 0.5, null, v, v.pos.y);
+              if (vehColl.hit) {
+                v.collisionBlocked = true;
+                v.currentSpeed *= 0.25;
+              }
+              v.pos.y = this._getGroundHeight(v.pos.x, v.pos.z);
+
+              for (const w of v.model.wheels) {
+                w.rotation.x += v.currentSpeed * dt * 1.4;
+              }
+            }
+
+            // Stuck detector: replan if jammed by wrecks, or emergency dismount for cargo trucks near combat
+            v.stuckTimer = (v.stuckTimer || 0) + dt;
+            if (v.stuckTimer >= 1.6) {
+              const moved = Math.hypot(v.pos.x - v.stuckCheckPos.x, v.pos.z - v.stuckCheckPos.y);
+              if (moved < 1.8) {
+                v.blockedTimer = (v.blockedTimer || 0) + v.stuckTimer;
+                const distToBattle = Math.hypot(v.pos.x - focal.x, v.pos.z - focal.y);
+                if (v.type === 'cargo' && !v.dismounted && distToBattle < 118 && v.blockedTimer >= 2.6) {
+                  v.state = 'DISMOUNTING';
+                  v.tailgateOpen = true;
+                  v.dismountTimer = 0.45;
+                  v.currentSpeed = 0;
+                  this.navDirty = true;
+                  this._addRadio('ALPHA 1-1', 'Road blocked! Hostile cargo truck halting early to dismount troops!');
+                } else {
+                  // Pick a fresh staging road point if current one is completely cut off
+                  if (v.blockedTimer >= 3.2) {
+                    const altGoal = this._findRoadStagingPoint(focal.x, focal.y, 40, 92, v.pos.x, v.pos.z);
+                    this._planVehicleRoute(v, altGoal.x, altGoal.y);
+                  } else {
+                    this._planVehicleRoute(v, v.goal.x, v.goal.y);
+                  }
+                }
+              } else {
+                v.blockedTimer = Math.max(0, (v.blockedTimer || 0) - 0.8);
+              }
+              v.stuckTimer = 0;
+              v.stuckCheckPos.set(v.pos.x, v.pos.z);
+            }
+          }
+        }
+      } else if (v.state === 'DISMOUNTING') {
+        // Staggered realistic troop exit out the rear tailgate of the 6x6 transport
+        v.currentSpeed = THREE.MathUtils.lerp(v.currentSpeed || 0, 0, Math.min(1, dt * 6));
+        v.tailgateOpen = true;
+        v.dismountTimer -= dt;
+        if (v.dismountTimer <= 0) {
+          if (v.cargoManifest && v.cargoManifest.length > 0) {
+            const role = v.cargoManifest.shift();
+            const backX = -Math.sin(v.yaw);
+            const backZ = -Math.cos(v.yaw);
+            const rightX = Math.cos(v.yaw);
+            const rightZ = -Math.sin(v.yaw);
+            const idx = v.cargoManifest.length;
+            const sideOff = (idx % 2 === 0 ? -1 : 1) * (0.9 + Math.random() * 0.8);
+            const spawnX = v.pos.x + backX * (v.halfL + 1.65) + rightX * sideOff;
+            const spawnZ = v.pos.z + backZ * (v.halfL + 1.65) + rightZ * sideOff;
+
+            const soldier = this._spawnSoldierUnit(role, spawnX, spawnZ, {
+              yaw: Math.atan2(backX, backZ),
+              fadeInDuration: 0.55
+            });
+            soldier.route = this._findNavPath(soldier.pos.x, soldier.pos.z, focal.x, focal.y);
+            soldier.routeIdx = 0;
+            this.enemies.push(soldier);
+            this.navDirty = true;
+            v.dismountTimer = 0.45 + Math.random() * 0.18;
+          } else {
+            v.dismounted = true;
+            if (v.model.troopGroup) v.model.troopGroup.visible = false;
+            v.state = 'PARKED';
+            this.navDirty = true;
+          }
+        }
+      } else if (v.state === 'ENGAGING' && v.type === 'technical') {
+        // Periodically reposition technical along roads if Alpha Team advances far away
+        v.repositionTimer = (v.repositionTimer || 10) - dt;
+        if (v.repositionTimer <= 0) {
+          v.repositionTimer = 10 + Math.random() * 5;
+          const distBattle = Math.hypot(v.pos.x - focal.x, v.pos.z - focal.y);
+          if (distBattle > 96) {
+            const newGoal = this._findRoadStagingPoint(focal.x, focal.y, 38, 72, v.pos.x, v.pos.z);
+            this._planVehicleRoute(v, newGoal.x, newGoal.y);
+            v.state = 'DRIVING';
           }
         }
       }
@@ -2355,8 +3721,9 @@ export class AC130Simulator {
 
       // Cargo truck articulated tailgate drop & rear canvas flap lift on troop dismount
       if (v.type === 'cargo') {
-        const targetGate = v.dismounted ? -1.48 : 0;
-        const targetFlap = v.dismounted ? 1.25 : (isMoving ? 0.12 + Math.sin(this.elapsed * 11) * 0.06 : 0.04);
+        const gateDown = v.tailgateOpen || v.dismounted;
+        const targetGate = gateDown ? -1.48 : 0;
+        const targetFlap = gateDown ? 1.25 : (isMoving ? 0.12 + Math.sin(this.elapsed * 11) * 0.06 : 0.04);
         if (v.model.tailgate) {
           v.model.tailgate.rotation.x = THREE.MathUtils.lerp(v.model.tailgate.rotation.x, targetGate, Math.min(1, dt * 4.5));
         }
@@ -2370,7 +3737,7 @@ export class AC130Simulator {
 
       v.recoilKick = Math.max(0, (v.recoilKick || 0) - dt * 6.5);
 
-      if (v.type === 'technical' && v.model.turret && aliveFriendlies.length > 0) {
+      if (v.type === 'technical' && v.model.turret && aliveFriendlies.length > 0 && (v.fadeAlpha === undefined || v.fadeAlpha > 0.45)) {
         const target = aliveFriendlies[0];
         const dx = target.pos.x - v.pos.x;
         const dy = (target.pos.y + 1.0) - (v.pos.y + 2.4);
@@ -2729,9 +4096,11 @@ export class AC130Simulator {
 
   _killSoldier(unit, blastOrigin, blastPower = 35) {
     if (!unit.alive) return;
+    if (unit.fadeEntries) this._finishEntityFadeIn(unit);
     unit.alive = false;
     unit.deathAge = 0;
     unit.panicState = 'NORMAL';
+    this.navDirty = true;
 
     const r = unit.ragdoll;
     r.rx = unit.model.root.rotation.x;
@@ -2783,9 +4152,10 @@ export class AC130Simulator {
       unit.pos.addScaledVector(unit.vel, dt);
       unit.vel.multiplyScalar(Math.max(0, 1 - dt * 0.28));
 
-      // Bounce ragdoll off building walls (zero clipping!)
+      // Bounce ragdoll off building walls & vehicles/wrecks (zero clipping!)
       const hitWall = this._resolveBuildingCollision(unit.pos, 0.85, unit.vel, unit.pos.y);
-      if (hitWall) {
+      const hitVeh = this._resolveVehicleObstacleCollision(unit.pos, 0.72, unit.vel, null, unit.pos.y);
+      if (hitWall || hitVeh.hit) {
         r.wx += (Math.random() - 0.5) * 6;
         r.wz += (Math.random() - 0.5) * 6;
         r.lArmVel += (Math.random() - 0.5) * 10;
@@ -2819,7 +4189,7 @@ export class AC130Simulator {
       [r.headYaw, r.headYawVel] = stepJoint(r.headYaw, r.headYawVel, -0.95, 0.95, 0.15, 4.8);
 
       // Ground contact bounce, slide friction, and natural flat settling
-      const gy = getTerrainHeight(unit.pos.x, unit.pos.z) + 0.22;
+      const gy = this._getGroundHeight(unit.pos.x, unit.pos.z) + 0.22;
       if (unit.pos.y <= gy) {
         unit.pos.y = gy;
         if (unit.vel.y < -2.4) {
@@ -2853,6 +4223,7 @@ export class AC130Simulator {
           r.rx = targetRx;
           r.rz = 0;
           r.sleeping = true;
+          this.navDirty = true;
         }
       }
 
@@ -2892,9 +4263,18 @@ export class AC130Simulator {
   }
 
   _destroyVehicle(v, blastPos = null, wpn = null) {
+    if (!v.alive) return;
+    if (v.fadeEntries) this._finishEntityFadeIn(v);
+
+    const interceptedTroops = v.type === 'cargo' && !v.dismounted && v.cargoManifest && v.cargoManifest.length > 0
+      ? v.cargoManifest.length
+      : 0;
+    v.cargoManifest = [];
+
     v.alive = false;
     v.state = 'WRECK';
     v.wreckAge = 0;
+    v.currentSpeed = 0;
     v.model.mats.bodyMat.color.setHex(0x363636);
     v.model.mats.hoodMat.color.setHex(0x888888);
     v.model.mats.tireMat.color.setHex(0x424242);
@@ -2909,7 +4289,25 @@ export class AC130Simulator {
 
     this.stats.vehKills++;
     this._updateStatsHUD();
-    this._addRadio('FIRE CONTROL', 'Direct hit! Hostile vehicle neutralized.');
+    this.navDirty = true;
+
+    if (interceptedTroops > 0) {
+      this.arcade.awardBonus(v.pos, 'TRANSPORT INTERCEPT!', 150, 2);
+      this._addRadio('FIRE CONTROL', `Direct hit! Troop transport neutralized with ${interceptedTroops} hostiles aboard!`);
+    } else {
+      this._addRadio('FIRE CONTROL', 'Direct hit! Hostile vehicle neutralized.');
+    }
+
+    // Cap ancient cooled wrecks at 14 in long sessions while keeping roads littered with tactical obstacles
+    const wrecks = this.vehicles.filter((veh) => !veh.alive);
+    if (wrecks.length > 14) {
+      const oldest = wrecks.reduce((a, b) => (a.wreckAge > b.wreckAge ? a : b));
+      const idx = this.vehicles.indexOf(oldest);
+      if (idx !== -1) {
+        this.entityGroup.remove(oldest.model.root);
+        this.vehicles.splice(idx, 1);
+      }
+    }
   }
 
   _spawnSmallArmsTracer(from, to, heavy = false) {
