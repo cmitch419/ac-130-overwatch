@@ -9,10 +9,10 @@ import {
   getTerrainHeight,
   formatDMS
 } from './constants.js';
-import { TacticalAudio } from './audio.js';
+import { TacticalAudio } from './audio.js?v=0.5.2';
 import { RealWorldMapLoader } from './mapLoader.js';
 import { FLIR_VERTEX_SHADER, FLIR_FRAGMENT_SHADER } from './flirShader.js';
-import { ThermalAssetLib } from './assets.js';
+import { ThermalAssetLib } from './assets.js?v=0.5.2';
 import { ArcadeManager } from './arcade.js';
 import { LeaderboardManager } from './leaderboard.js';
 
@@ -7455,13 +7455,19 @@ export class AC130Simulator {
       .addScaledVector(radialOut, 34)
       .add(new THREE.Vector3(0, 128, 0));
 
+    // Temporarily soften atmospheric fog during high-altitude cloud descent so the AO emerges clearly below the clouds
+    if (this.scene && this.scene.fog) {
+      this._savedFogDensity = this.scene.fog.density;
+      this.scene.fog.density = 0.00078;
+    }
+
     // Build layered 3D FLIR cloud deck between startPos and operational altitude
     const cloudY = orbY + 62;
     const cloudMat = new THREE.SpriteMaterial({
       map: this.assets.smokeTex,
-      color: 0xd8d8d8,
+      color: 0xa6a6a6,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.56,
       depthWrite: false
     });
     const clouds = [];
@@ -7478,7 +7484,7 @@ export class AC130Simulator {
       sp.position.copy(p);
       const sc = 52 + Math.random() * 68;
       sp.scale.set(sc * 1.48, sc * 0.72, 1);
-      sp.material.opacity = 0.40 + Math.random() * 0.36;
+      sp.material.opacity = 0.34 + Math.random() * 0.28;
       g.add(sp);
       clouds.push({ sprite: sp, baseOpacity: sp.material.opacity, drift: (Math.random() - 0.5) * 4.0 });
     }
@@ -7610,6 +7616,10 @@ export class AC130Simulator {
     if (this.cutsceneGroup) {
       this.scene.remove(this.cutsceneGroup);
       this.cutsceneGroup = null;
+    }
+    if (this._savedFogDensity !== undefined && this.scene && this.scene.fog) {
+      this.scene.fog.density = this._savedFogDensity;
+      this._savedFogDensity = undefined;
     }
     this.cutscene = null;
     document.getElementById('cutscene-hud')?.classList.add('hidden-ui');
@@ -8876,11 +8886,17 @@ export class AC130Simulator {
     }
 
     if (this.state === 'CUTSCENE') {
-      this._updateCutscene(dt);
-      this.renderer.setRenderTarget(this.renderTarget);
-      this.renderer.render(this.scene, this.camera);
-      this.renderer.setRenderTarget(null);
-      this.renderer.render(this.postScene, this.postCamera);
+      try {
+        this._updateCutscene(dt);
+        this.renderer.setRenderTarget(this.renderTarget);
+        this.renderer.render(this.scene, this.camera);
+        this.renderer.setRenderTarget(null);
+        this.renderer.render(this.postScene, this.postCamera);
+      } catch (err) {
+        console.error('Cutscene render error:', err);
+        const csSub = document.getElementById('cutscene-sub');
+        if (csSub) csSub.textContent = `CUTSCENE ERROR: ${err.message || err}`;
+      }
       return;
     }
 
