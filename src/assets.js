@@ -63,6 +63,332 @@ export function createRotorBlurTexture() {
   return tex;
 }
 
+function _makeSeededRand(seedInit) {
+  let s = seedInit >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+export function createTerrainDetailTexture() {
+  const sz = 512;
+  const c = document.createElement('canvas');
+  c.width = sz;
+  c.height = sz;
+  const ctx = c.getContext('2d');
+  const rand = _makeSeededRand(40219);
+
+  // Multiplicative detail map centered near 0.90 so vertex thermal colors stay accurate
+  ctx.fillStyle = '#dedede';
+  ctx.fillRect(0, 0, sz, sz);
+
+  // Broad organic soil / rocky thermal patches (wrapped seamlessly across edges)
+  for (let i = 0; i < 240; i++) {
+    const x = rand() * sz;
+    const y = rand() * sz;
+    const r = 10 + rand() * 34;
+    const bright = rand() > 0.48;
+    const v = bright ? Math.round(230 + rand() * 24) : Math.round(166 + rand() * 36);
+    const a = 0.09 + rand() * 0.13;
+    for (const ox of [-sz, 0, sz]) {
+      for (const oy of [-sz, 0, sz]) {
+        if (x + ox + r < 0 || x + ox - r > sz || y + oy + r < 0 || y + oy - r > sz) continue;
+        const g = ctx.createRadialGradient(x + ox, y + oy, 1, x + ox, y + oy, r);
+        g.addColorStop(0, `rgba(${v},${v},${v},${a})`);
+        g.addColorStop(1, `rgba(${v},${v},${v},0)`);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // Subtle dry erosion rills & stony ridge striations
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 95; i++) {
+    const x = rand() * sz;
+    const y = rand() * sz;
+    const ang = (rand() - 0.5) * 0.9 + 0.35;
+    const len = 18 + rand() * 52;
+    const v = rand() > 0.5 ? 245 : 152;
+    ctx.strokeStyle = `rgba(${v},${v},${v},${0.08 + rand() * 0.08})`;
+    ctx.lineWidth = 1.0 + rand() * 2.4;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    ctx.stroke();
+  }
+
+  // Fine high-frequency grit / pebble micro-texture (stays crisp at 25mm zoom)
+  for (let i = 0; i < 4200; i++) {
+    const x = rand() * sz;
+    const y = rand() * sz;
+    const w = 1 + rand() * 2.4;
+    const v = rand() > 0.5 ? Math.round(232 + rand() * 23) : Math.round(145 + rand() * 48);
+    ctx.fillStyle = `rgba(${v},${v},${v},${0.16 + rand() * 0.16})`;
+    ctx.fillRect(x, y, w, w);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createRoadAsphaltTexture() {
+  const w = 256;
+  const h = 512;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  const rand = _makeSeededRand(88317);
+
+  // Clear transparent outer edge so road shoulders blend naturally onto terrain
+  ctx.clearRect(0, 0, w, h);
+
+  // Gravel shoulder bands + warm thermal asphalt deck
+  const baseGrad = ctx.createLinearGradient(0, 0, w, 0);
+  baseGrad.addColorStop(0.0, 'rgba(95,95,95,0.0)');
+  baseGrad.addColorStop(0.06, 'rgba(104,104,104,0.72)');
+  baseGrad.addColorStop(0.11, 'rgba(132,132,132,0.98)');
+  baseGrad.addColorStop(0.15, 'rgba(146,146,146,1.0)');
+  baseGrad.addColorStop(0.50, 'rgba(154,154,154,1.0)');
+  baseGrad.addColorStop(0.85, 'rgba(146,146,146,1.0)');
+  baseGrad.addColorStop(0.89, 'rgba(132,132,132,0.98)');
+  baseGrad.addColorStop(0.94, 'rgba(104,104,104,0.72)');
+  baseGrad.addColorStop(1.0, 'rgba(95,95,95,0.0)');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle curb shadow groove along both pavement edges
+  ctx.fillStyle = 'rgba(54,54,54,0.48)';
+  ctx.fillRect(24, 0, 5, h);
+  ctx.fillRect(w - 29, 0, 5, h);
+
+  // Slightly darker worn dual tire tracks in left & right lanes
+  for (const tx of [66, 98, 158, 190]) {
+    const tg = ctx.createLinearGradient(tx - 12, 0, tx + 12, 0);
+    tg.addColorStop(0, 'rgba(96,96,96,0)');
+    tg.addColorStop(0.5, 'rgba(108,108,108,0.34)');
+    tg.addColorStop(1, 'rgba(96,96,96,0)');
+    ctx.fillStyle = tg;
+    ctx.fillRect(tx - 12, 0, 24, h);
+  }
+
+  // Asphalt aggregate speckle
+  for (let i = 0; i < 3000; i++) {
+    const x = 18 + rand() * (w - 36);
+    const y = rand() * h;
+    const v = rand() > 0.5 ? Math.round(162 + rand() * 34) : Math.round(108 + rand() * 28);
+    ctx.fillStyle = `rgba(${v},${v},${v},${0.22 + rand() * 0.22})`;
+    ctx.fillRect(x, y, 1.8, 1.8);
+  }
+
+  // Realistic tar-sealed asphalt cracks & transverse joints
+  ctx.strokeStyle = 'rgba(64,64,64,0.42)';
+  ctx.lineWidth = 1.6;
+  for (let i = 0; i < 16; i++) {
+    let cx = 34 + rand() * (w - 68);
+    let cy = rand() * h;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    for (let s = 0; s < 5; s++) {
+      cx += (rand() - 0.5) * 28;
+      cy += (rand() - 0.5) * 24;
+      ctx.lineTo(Math.max(28, Math.min(w - 28, cx)), cy);
+    }
+    ctx.stroke();
+  }
+
+  // Crisp solid edge markings (paint has different thermal emissivity than asphalt)
+  ctx.fillStyle = 'rgba(218,218,218,0.68)';
+  ctx.fillRect(36, 0, 4, h);
+  ctx.fillRect(w - 40, 0, 4, h);
+
+  // Dashed highway centerline
+  ctx.fillStyle = 'rgba(232,232,232,0.82)';
+  for (let y = 16; y < h; y += 64) {
+    ctx.fillRect(w * 0.5 - 2.5, y, 5, 34);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createBuildingFacadeTexture() {
+  const sz = 512;
+  const c = document.createElement('canvas');
+  c.width = sz;
+  c.height = sz;
+  const ctx = c.getContext('2d');
+  const rand = _makeSeededRand(55901);
+
+  // Stucco / precast concrete thermal wall base
+  ctx.fillStyle = '#c4c4c4';
+  ctx.fillRect(0, 0, sz, sz);
+
+  // Subtle concrete panel mottling & weathering streaks
+  for (let i = 0; i < 1600; i++) {
+    const x = rand() * sz;
+    const y = rand() * sz;
+    const v = rand() > 0.5 ? Math.round(205 + rand() * 34) : Math.round(156 + rand() * 32);
+    ctx.fillStyle = `rgba(${v},${v},${v},0.16)`;
+    ctx.fillRect(x, y, 2 + rand() * 5, 2 + rand() * 4);
+  }
+
+  // 4 stories x 4 structural bays
+  const rows = 4;
+  const cols = 4;
+  const cellW = sz / cols;
+  const cellH = sz / rows;
+
+  for (let r = 0; r < rows; r++) {
+    const ry = r * cellH;
+    // Horizontal floor slab / cornice band
+    ctx.fillStyle = '#d8d8d8';
+    ctx.fillRect(0, ry, sz, 9);
+    ctx.fillStyle = '#929292';
+    ctx.fillRect(0, ry + 9, sz, 4);
+
+    for (let col = 0; col < cols; col++) {
+      const cx = col * cellW;
+      // Vertical structural pilaster column
+      ctx.fillStyle = '#b4b4b4';
+      ctx.fillRect(cx, ry + 13, 12, cellH - 13);
+      ctx.fillStyle = '#d2d2d2';
+      ctx.fillRect(cx + 12, ry + 13, 3, cellH - 13);
+
+      // Recessed window bay (glass reads cold/dark in FLIR WHOT and crisp bright in BHOT!)
+      const wx = cx + 26;
+      const wy = ry + 26;
+      const ww = cellW - 44;
+      const wh = cellH - 52;
+
+      // Exterior recessed reveal + warm lintel/sill
+      ctx.fillStyle = '#868686';
+      ctx.fillRect(wx - 4, wy - 4, ww + 8, wh + 8);
+      ctx.fillStyle = '#e0e0e0';
+      ctx.fillRect(wx - 6, wy + wh + 2, ww + 12, 7); // projecting sill
+
+      // Cold reflective glass pane (occasional subtly warmer interior room)
+      const warmInterior = rand() < 0.22;
+      ctx.fillStyle = warmInterior ? '#6e6e6e' : '#2c2c2c';
+      ctx.fillRect(wx, wy, ww, wh);
+
+      // Window frame mullions
+      ctx.fillStyle = '#9c9c9c';
+      ctx.fillRect(wx + ww * 0.5 - 2, wy, 4, wh);
+      ctx.fillRect(wx, wy + wh * 0.42, ww, 3);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createRoofTexture() {
+  const sz = 256;
+  const c = document.createElement('canvas');
+  c.width = sz;
+  c.height = sz;
+  const ctx = c.getContext('2d');
+  const rand = _makeSeededRand(31107);
+
+  ctx.fillStyle = '#b6b6b6';
+  ctx.fillRect(0, 0, sz, sz);
+
+  // Tar-and-gravel roof membrane speckle
+  for (let i = 0; i < 1800; i++) {
+    const x = rand() * sz;
+    const y = rand() * sz;
+    const v = rand() > 0.5 ? Math.round(190 + rand() * 40) : Math.round(132 + rand() * 40);
+    ctx.fillStyle = `rgba(${v},${v},${v},0.22)`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // Structural tar paper membrane seam lines
+  ctx.strokeStyle = 'rgba(78,78,78,0.45)';
+  ctx.lineWidth = 2;
+  for (let y = 32; y < sz; y += 64) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(sz, y);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(78,78,78,0.28)';
+  for (let x = 64; x < sz; x += 128) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, sz);
+    ctx.stroke();
+  }
+
+  // Subtle weathered tar patches
+  for (let i = 0; i < 6; i++) {
+    ctx.fillStyle = `rgba(92,92,92,${0.18 + rand() * 0.16})`;
+    ctx.fillRect(rand() * (sz - 40), rand() * (sz - 40), 18 + rand() * 34, 14 + rand() * 28);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createMasonryWallTexture() {
+  const w = 256;
+  const h = 128;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  const rand = _makeSeededRand(99043);
+
+  ctx.fillStyle = '#bcbcbc';
+  ctx.fillRect(0, 0, w, h);
+
+  // Staggered cinderblock / concrete courses
+  const rows = 6;
+  const cols = 8;
+  const bw = w / cols;
+  const bh = h / rows;
+  for (let r = 0; r < rows; r++) {
+    const offset = (r % 2) * (bw * 0.5);
+    for (let col = -1; col <= cols; col++) {
+      const bx = col * bw + offset;
+      const by = r * bh;
+      const shade = Math.round(168 + rand() * 44);
+      ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+      ctx.fillRect(bx + 1.5, by + 1.5, bw - 3, bh - 3);
+    }
+  }
+  // Top concrete coping bar
+  ctx.fillStyle = '#dcdcdc';
+  ctx.fillRect(0, 0, w, 10);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 
 /* =====================================================================
    6. SHARED HIGH-FIDELITY GEOMETRY & THERMAL MATERIAL ASSET LIBRARY
@@ -73,6 +399,11 @@ export class ThermalAssetLib {
     this.smokeTex = createGlowTexture(0.42);
     this.strobeTex = createStrobeFlareTexture();
     this.rotorBlurTex = createRotorBlurTexture();
+    this.terrainDetailTex = createTerrainDetailTexture();
+    this.roadTex = createRoadAsphaltTexture();
+    this.facadeTex = createBuildingFacadeTexture();
+    this.roofTex = createRoofTexture();
+    this.wallTex = createMasonryWallTexture();
 
     this.geo = {
       box: new THREE.BoxGeometry(1, 1, 1),
@@ -1395,13 +1726,13 @@ export class ThermalAssetLib {
       props.push(propGroup);
     }
 
-    // Iconic Portside (Left / +X when looking forward? Left of +Z is +X in right-handed Three.js!) Weapon Suite
-    // In Three.js (+Z forward, +Y up), port/left wing is +X. Let's put guns on +X side!
-    const barrel105 = addCyl(root, 0.16, 2.8, 2.4, -0.55, -2.6, this.mat.engineHot);
+    // Starboard (Right / -X in Three.js with +Z forward & +Y up) Weapon Suite
+    // Matches the ship's clockwise orbit looking down at the AO so the guns aim inward toward the target
+    const barrel105 = addCyl(root, 0.16, 2.8, -2.4, -0.55, -2.6, this.mat.engineHot);
     barrel105.rotation.z = Math.PI / 2 + 0.25;
-    const barrel40 = addCyl(root, 0.11, 2.2, 2.25, -0.55, -0.6, this.mat.engineHot);
+    const barrel40 = addCyl(root, 0.11, 2.2, -2.25, -0.55, -0.6, this.mat.engineHot);
     barrel40.rotation.z = Math.PI / 2 + 0.25;
-    const barrel25 = addCyl(root, 0.09, 1.6, 2.15, -0.55, 2.4, this.mat.engineHot);
+    const barrel25 = addCyl(root, 0.09, 1.6, -2.15, -0.55, 2.4, this.mat.engineHot);
     barrel25.rotation.z = Math.PI / 2 + 0.25;
 
     // Wingtip & Tail IR Strobe Flares

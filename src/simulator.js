@@ -9,10 +9,10 @@ import {
   getTerrainHeight,
   formatDMS
 } from './constants.js';
-import { TacticalAudio } from './audio.js?v=0.5.3';
+import { TacticalAudio } from './audio.js?v=0.5.5';
 import { RealWorldMapLoader } from './mapLoader.js';
 import { FLIR_VERTEX_SHADER, FLIR_FRAGMENT_SHADER } from './flirShader.js';
-import { ThermalAssetLib } from './assets.js?v=0.5.3';
+import { ThermalAssetLib } from './assets.js?v=0.5.5';
 import { ArcadeManager } from './arcade.js';
 import { LeaderboardManager } from './leaderboard.js';
 
@@ -333,7 +333,7 @@ export class AC130Simulator {
     if (hudAo) hudAo.textContent = `AO: ${activeMap.name}`;
   }
 
-  _createHorizonTerrainGeometry(innerHalf = 220, outerHalf = 960, innerSegs = 124, outerSegs = 24) {
+  _createHorizonTerrainGeometry(innerHalf = 220, outerHalf = 960, innerSegs = 172, outerSegs = 28) {
     const coords = [];
     const innerStep = (innerHalf * 2) / innerSegs;
     const outerSpan = outerHalf - innerHalf;
@@ -356,13 +356,19 @@ export class AC130Simulator {
 
     const n = coords.length;
     const positions = new Float32Array(n * n * 3);
+    const uvs = new Float32Array(n * n * 2);
     let ptr = 0;
+    let uvPtr = 0;
+    const uvScale = 1 / 42;
     for (let iz = 0; iz < n; iz++) {
       const z = coords[iz];
       for (let ix = 0; ix < n; ix++) {
-        positions[ptr++] = coords[ix];
+        const x = coords[ix];
+        positions[ptr++] = x;
         positions[ptr++] = 0;
         positions[ptr++] = z;
+        uvs[uvPtr++] = x * uvScale;
+        uvs[uvPtr++] = z * uvScale;
       }
     }
 
@@ -388,17 +394,211 @@ export class AC130Simulator {
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geo.setIndex(new THREE.BufferAttribute(indices, 1));
     return geo;
   }
 
+  _makeWorldTiledBoxGeo(w, h, d, tileW = 14, tileH = 11.5) {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    const uv = geo.attributes && geo.attributes.uv;
+    if (!uv || !uv.array) return geo;
+    // BoxGeometry face order: +X (d x h), -X (d x h), +Y (w x d), -Y (w x d), +Z (w x h), -Z (w x h)
+    const faceScales = [
+      [Math.max(1, d / tileW), Math.max(0.5, h / tileH)],
+      [Math.max(1, d / tileW), Math.max(0.5, h / tileH)],
+      [Math.max(1, w / tileW), Math.max(1, d / tileW)],
+      [Math.max(1, w / tileW), Math.max(1, d / tileW)],
+      [Math.max(1, w / tileW), Math.max(0.5, h / tileH)],
+      [Math.max(1, w / tileW), Math.max(0.5, h / tileH)]
+    ];
+    for (let f = 0; f < 6; f++) {
+      const [su, sv] = faceScales[f];
+      for (let v = 0; v < 4; v++) {
+        const idx = (f * 4 + v) * 2;
+        uv.array[idx] *= su;
+        uv.array[idx + 1] *= sv;
+      }
+    }
+    uv.needsUpdate = true;
+    return geo;
+  }
+
+  _buildRoadRibbons(roads, maxHalfExtent = 265) {
+    if (!Array.isArray(roads) || roads.length === 0) return;
+
+    const positions = [];
+    const uvs = [];
+    const indices = [];
+    let vertBase = 0;
+
+    for (let ri = 0; ri < roads.length; ri++) {
+      const r = roads[ri];
+      if (!r.pts || r.pts.length < 2) continue;
+      const halfW = Math.max(2.4, (r.width || 6.4) * 0.56);
+
+      // Densify polyline every ~3.6m so the asphalt ribbon hugs hills, valleys & bridges seamlessly
+      const dense = [];
+      for (let pi = 0; pi < r.pts.length - 1; pi++) {
+        const a = r.pts[pi];
+        const b = r.pts[pi + 1];
+        const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+        if (segLen < 0.25) continue;
+        const steps = Math.max(1, Math.ceil(segLen / 3.6));
+        for (let s = 0; s < steps; s++) {
+          const t = s / steps;
+          dense.push({
+            x: a.x + (b.x - a.x) * t,
+            z: a.z + (b.z - a.z) * t
+          });
+        }
+      }
+      const lastPt = r.pts[r.pts.length - 1];
+      dense.push({ x: lastPt.x, z: lastPt.z });
+      if (dense.length < 2) continue;
+
+      let accLen = 0;
+      const roadStartVert = vertBase;
+      for (let i = 0; i < dense.length; i++) {
+        const cur = dense[i];
+        const prev = i > 0 ? dense[i - 1] : cur;
+        const next = i < dense.length - 1 ? dense[i + 1] : cur;
+
+        if (i > 0) accLen += Math.hypot(cur.x - prev.x, cur.z - prev.z);
+
+        let tx = next.x - prev.x;
+        let tz = next.z - prev.z;
+        const tLen = Math.hypot(tx, tz);
+        if (tLen < 1e-4) { tx = 1; tz = 0; }
+        else { tx /= tLen; tz /= tLen; }
+
+        // Perpendicular right vector
+        const nx = -tz;
+        const nz = tx;
+
+        const lx = THREE.MathUtils.clamp(cur.x - nx * halfW, -maxHalfExtent, maxHalfExtent);
+        const lz = THREE.MathUtils.clamp(cur.z - nz * halfW, -maxHalfExtent, maxHalfExtent);
+        const rx = THREE.MathUtils.clamp(cur.x + nx * halfW, -maxHalfExtent, maxHalfExtent);
+        const rz = THREE.MathUtils.clamp(cur.z + nz * halfW, -maxHalfExtent, maxHalfExtent);
+
+        const cY = this._getGroundHeight(cur.x, cur.z);
+        const lY = Math.max(cY - 0.35, this._getGroundHeight(lx, lz)) + 0.11;
+        const rY = Math.max(cY - 0.35, this._getGroundHeight(rx, rz)) + 0.11;
+
+        const vCoord = accLen / 16.0;
+        positions.push(lx, lY, lz, rx, rY, rz);
+        uvs.push(0, vCoord, 1, vCoord);
+        vertBase += 2;
+
+        if (i > 0) {
+          const i0 = roadStartVert + (i - 1) * 2;
+          const i1 = i0 + 1;
+          const i2 = i0 + 2;
+          const i3 = i0 + 3;
+          indices.push(i0, i2, i1, i1, i2, i3);
+        }
+      }
+    }
+
+    if (positions.length === 0) return;
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+    geo.setIndex(new THREE.BufferAttribute(new Uint32Array(indices), 1));
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshLambertMaterial({
+      color: 0xb6b6b6,
+      map: this.assets.roadTex || null,
+      transparent: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    });
+    const roadMesh = new THREE.Mesh(geo, mat);
+    this.envGroup.add(roadMesh);
+  }
+
+  _scatterTerrainClutter(seedStart = 31337) {
+    // Instanced rocky boulders & low thermal scrub bushes for richer ground micro-relief
+    const rockMat = new THREE.MeshLambertMaterial({ color: 0x6c6c6c });
+    const scrubMat = new THREE.MeshLambertMaterial({ color: 0x464646 });
+    const rockGeo = new THREE.DodecahedronGeometry ? new THREE.DodecahedronGeometry(1.0, 0) : this.assets.geo.sphere8;
+
+    const maxRocks = 90;
+    const maxScrub = 130;
+    const rocks = new THREE.InstancedMesh(rockGeo, rockMat, maxRocks);
+    const scrubs = new THREE.InstancedMesh(this.assets.geo.sphere8, scrubMat, maxScrub);
+
+    let seed = seedStart;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    const lzPt = activeMap.waypoints.LZ;
+    const roads = this._getActiveRoads();
+    const dummy = new THREE.Object3D();
+    const nearRoad = (x, z, pad) => {
+      for (let ri = 0; ri < roads.length; ri++) {
+        const pts = roads[ri].pts || [];
+        for (let pi = 0; pi < pts.length - 1; pi++) {
+          if (this._distToSegment(x, z, pts[pi].x, pts[pi].z, pts[pi + 1].x, pts[pi + 1].z) < pad) return true;
+        }
+      }
+      return false;
+    };
+
+    let rPlaced = 0;
+    for (let attempt = 0; attempt < maxRocks * 4 && rPlaced < maxRocks; attempt++) {
+      const x = (rand() - 0.5) * 380;
+      const z = (rand() - 0.5) * 380;
+      if (Math.hypot(x - lzPt.x, z - lzPt.y) < 18) continue;
+      if (nearRoad(x, z, 8.2) || this._isBlockedByBuilding(x, z, 4.0) || this._isBlockedByWater(x, z)) continue;
+      const gy = getTerrainHeight(x, z);
+      const sx = 0.75 + rand() * 1.9;
+      const sy = 0.45 + rand() * 1.1;
+      const sz = 0.75 + rand() * 1.8;
+      dummy.position.set(x, gy + sy * 0.25, z);
+      dummy.rotation.set(rand() * 0.6, rand() * Math.PI * 2, rand() * 0.6);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      rocks.setMatrixAt(rPlaced++, dummy.matrix);
+    }
+
+    let sPlaced = 0;
+    for (let attempt = 0; attempt < maxScrub * 3 && sPlaced < maxScrub; attempt++) {
+      const x = (rand() - 0.5) * 360;
+      const z = (rand() - 0.5) * 360;
+      if (Math.hypot(x - lzPt.x, z - lzPt.y) < 16) continue;
+      if (nearRoad(x, z, 7.2) || this._isBlockedByBuilding(x, z, 3.0) || this._isBlockedByWater(x, z)) continue;
+      const gy = getTerrainHeight(x, z);
+      const sc = 0.9 + rand() * 1.7;
+      dummy.position.set(x, gy + sc * 0.28, z);
+      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+      dummy.scale.set(sc * 1.35, sc * 0.65, sc * 1.25);
+      dummy.updateMatrix();
+      scrubs.setMatrixAt(sPlaced++, dummy.matrix);
+    }
+
+    rocks.count = rPlaced;
+    scrubs.count = sPlaced;
+    rocks.instanceMatrix.needsUpdate = true;
+    scrubs.instanceMatrix.needsUpdate = true;
+    this.envGroup.add(rocks, scrubs);
+  }
+
   _scatterHorizonTrees(minR, maxR, count, seedStart = 9101) {
-    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4c4c4c });
-    const foliageMat = new THREE.MeshLambertMaterial({ color: 0x606060 });
-    const coneGeo = new THREE.ConeGeometry(2.5, 7.8, 5);
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x484848 });
+    const foliageMat = new THREE.MeshLambertMaterial({ color: 0x5c5c5c });
+    const foliageUpperMat = new THREE.MeshLambertMaterial({ color: 0x6a6a6a });
+    const lowerCone = new THREE.ConeGeometry(2.6, 5.4, 7);
+    const upperCone = new THREE.ConeGeometry(1.75, 4.6, 7);
 
     const trunks = new THREE.InstancedMesh(this.assets.geo.cyl8, trunkMat, count);
-    const crowns = new THREE.InstancedMesh(coneGeo, foliageMat, count);
+    const lowerCrowns = new THREE.InstancedMesh(lowerCone, foliageMat, count);
+    const upperCrowns = new THREE.InstancedMesh(upperCone, foliageUpperMat, count);
 
     let seed = seedStart;
     const rand = () => {
@@ -425,27 +625,35 @@ export class AC130Simulator {
 
       dummy.position.set(x, gy + 1.15 * sc, z);
       dummy.rotation.set(0, rotY, 0);
-      dummy.scale.set(0.6 * sc, 2.5 * sc, 0.6 * sc);
+      dummy.scale.set(0.58 * sc, 2.4 * sc, 0.58 * sc);
       dummy.updateMatrix();
       trunks.setMatrixAt(placed, dummy.matrix);
 
-      dummy.position.set(x, gy + 4.9 * sc, z);
+      dummy.position.set(x, gy + 3.8 * sc, z);
       dummy.scale.set(sc, sc, sc);
       dummy.updateMatrix();
-      crowns.setMatrixAt(placed, dummy.matrix);
+      lowerCrowns.setMatrixAt(placed, dummy.matrix);
+
+      dummy.position.set(x, gy + 6.4 * sc, z);
+      dummy.rotation.set(0, rotY + 0.45, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      upperCrowns.setMatrixAt(placed, dummy.matrix);
 
       placed++;
     }
 
     trunks.count = placed;
-    crowns.count = placed;
+    lowerCrowns.count = placed;
+    upperCrowns.count = placed;
     trunks.instanceMatrix.needsUpdate = true;
-    crowns.instanceMatrix.needsUpdate = true;
-    this.envGroup.add(trunks, crowns);
+    lowerCrowns.instanceMatrix.needsUpdate = true;
+    upperCrowns.instanceMatrix.needsUpdate = true;
+    this.envGroup.add(trunks, lowerCrowns, upperCrowns);
   }
 
   _buildSyntheticEnvironment() {
-    const terrainGeo = this._createHorizonTerrainGeometry(220, 960, 124, 24);
+    const terrainGeo = this._createHorizonTerrainGeometry(220, 960, 172, 28);
 
     const pos = terrainGeo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
@@ -473,9 +681,16 @@ export class AC130Simulator {
       const y = getTerrainHeight(x, z);
       pos.setY(i, y);
 
+      // Compute local terrain slope so steep rocky cliffs/ridges carry sharper thermal stone contrast
+      const slopeX = (getTerrainHeight(x + 2.5, z) - y) / 2.5;
+      const slopeZ = (getTerrainHeight(x, z + 2.5) - y) / 2.5;
+      const slopeMag = Math.min(1.0, Math.hypot(slopeX, slopeZ) * 0.85);
+
       const distCenter = Math.hypot(x, z);
-      let heat = 0.26 + Math.sin(x * 0.07) * Math.cos(z * 0.07) * 0.036;
-      heat += THREE.MathUtils.clamp(y * 0.0085, -0.05, 0.11);
+      let heat = 0.245 + Math.sin(x * 0.055) * Math.cos(z * 0.055) * 0.038;
+      heat += Math.sin(x * 0.14 - z * 0.11) * 0.018;
+      heat += THREE.MathUtils.clamp(y * 0.008, -0.05, 0.11);
+      heat += slopeMag * 0.075; // exposed rock/cliff warmth
 
       let distCreek = 999;
       let creekFade = 0;
@@ -483,35 +698,41 @@ export class AC130Simulator {
         creekFade = 1 - THREE.MathUtils.smoothstep(distCenter, 225, 360);
         const creekCenter = creek.xBase + Math.sin(z * creek.freq) * creek.amp;
         distCreek = Math.abs(x - creekCenter);
-        if (distCreek < creek.width && creekFade > 0.01) {
-          const wMask = (1 - THREE.MathUtils.smoothstep(distCreek, 2.5, creek.width)) * creekFade;
-          heat = THREE.MathUtils.lerp(heat, 0.075, wMask);
+        if (distCreek < creek.width + 2.5 && creekFade > 0.01) {
+          // Damp cool silt bank transitioning to cold flowing water core
+          const bankMask = (1 - THREE.MathUtils.smoothstep(distCreek, creek.width * 0.65, creek.width + 2.5)) * creekFade;
+          heat = THREE.MathUtils.lerp(heat, 0.15, bankMask * 0.75);
+          if (distCreek < creek.width) {
+            const wMask = (1 - THREE.MathUtils.smoothstep(distCreek, 2.2, creek.width)) * creekFade;
+            heat = THREE.MathUtils.lerp(heat, 0.065, wMask);
+          }
         }
       }
 
+      // Subtle warm graded earth shoulder beneath the 3D asphalt road ribbons
       const roadFade = 1 - THREE.MathUtils.smoothstep(distCenter, 255, 390);
       if (roadFade > 0.01 && roadSegs.length > 0) {
-        let roadMask = 0;
+        let shoulderMask = 0;
         for (let si = 0; si < roadSegs.length; si++) {
           const s = roadSegs[si];
           const d = this._distToSegment(x, z, s.x1, s.z1, s.x2, s.z2);
-          if (d < s.halfW + 2.2) {
-            roadMask = Math.max(roadMask, 1 - THREE.MathUtils.smoothstep(d, s.halfW * 0.72, s.halfW + 2.2));
+          if (d < s.halfW + 3.6) {
+            shoulderMask = Math.max(shoulderMask, 1 - THREE.MathUtils.smoothstep(d, s.halfW * 0.8, s.halfW + 3.6));
           }
         }
-        if (roadMask > 0 && (!creek || distCreek > 5.0 || creekFade < 0.2)) {
-          heat = THREE.MathUtils.lerp(heat, 0.43, roadMask * roadFade);
+        if (shoulderMask > 0 && (!creek || distCreek > 5.0 || creekFade < 0.2)) {
+          heat = THREE.MathUtils.lerp(heat, 0.34, shoulderMask * roadFade * 0.75);
         }
       }
 
       const distLZ = Math.hypot(x - lzPt.x, z - lzPt.y);
-      if (distLZ < 14) {
-        heat = THREE.MathUtils.lerp(heat, 0.35, 1 - THREE.MathUtils.smoothstep(distLZ, 10, 14));
+      if (distLZ < 16) {
+        heat = THREE.MathUtils.lerp(heat, 0.35, 1 - THREE.MathUtils.smoothstep(distLZ, 11, 16));
       }
 
-      const outerMottle = Math.sin(x * 0.015 - z * 0.012) * Math.cos(z * 0.018 + x * 0.01) * 0.032;
-      const micro = (Math.sin(x * 0.73 + z * 0.41) * Math.cos(z * 0.67 - x * 0.29)) * 0.024;
-      heat = THREE.MathUtils.clamp(heat + micro + outerMottle * THREE.MathUtils.smoothstep(distCenter, 190, 380), 0.06, 0.50);
+      const outerMottle = Math.sin(x * 0.015 - z * 0.012) * Math.cos(z * 0.018 + x * 0.01) * 0.036;
+      const micro = (Math.sin(x * 0.73 + z * 0.41) * Math.cos(z * 0.67 - x * 0.29)) * 0.022;
+      heat = THREE.MathUtils.clamp(heat + micro + outerMottle * THREE.MathUtils.smoothstep(distCenter, 190, 380), 0.055, 0.52);
 
       colors[i * 3] = heat;
       colors[i * 3 + 1] = heat;
@@ -520,19 +741,40 @@ export class AC130Simulator {
 
     terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     terrainGeo.computeVertexNormals();
-    this.envGroup.add(new THREE.Mesh(terrainGeo, new THREE.MeshLambertMaterial({ vertexColors: true })));
+    this.envGroup.add(new THREE.Mesh(
+      terrainGeo,
+      new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        map: this.assets.terrainDetailTex || null
+      })
+    ));
+
+    // Crisp 3D terrain-conforming asphalt roads with lane markings, curbs & tire tracks
+    this._buildRoadRibbons(activeRoads, 265);
 
     if (activeMap.bridgeSpec) {
       this._buildBridge(activeMap.bridgeSpec.x, activeMap.bridgeSpec.z);
     }
 
-    const matWall = new THREE.MeshLambertMaterial({ color: 0x8a8a8a });
-    const matWallAlt = new THREE.MeshLambertMaterial({ color: 0x9c9c9c });
-    const matRoofCool = new THREE.MeshLambertMaterial({ color: 0x5c5c5c });
-    const matRoofWarm = new THREE.MeshLambertMaterial({ color: 0x8e8e8e });
-    const matHvacWarm = new THREE.MeshBasicMaterial({ color: 0xb6b6b6 });
-    const matFence = new THREE.MeshLambertMaterial({ color: 0x767676 });
-    const matSandbag = new THREE.MeshLambertMaterial({ color: 0x6e6e6e });
+    const matWall = new THREE.MeshLambertMaterial({ color: 0xa4a4a4, map: this.assets.facadeTex || null });
+    const matWallAlt = new THREE.MeshLambertMaterial({ color: 0xb6b6b6, map: this.assets.facadeTex || null });
+    const matPlinth = new THREE.MeshLambertMaterial({ color: 0x686868 });
+    const matParapet = new THREE.MeshLambertMaterial({ color: 0x8c8c8c });
+    const matRoofCool = new THREE.MeshLambertMaterial({ color: 0x626262, map: this.assets.roofTex || null });
+    const matRoofWarm = new THREE.MeshLambertMaterial({ color: 0x868686, map: this.assets.roofTex || null });
+    const matHvacHousing = new THREE.MeshLambertMaterial({ color: 0x989898 });
+    const matHvacWarm = new THREE.MeshBasicMaterial({ color: 0xc8c8c8 });
+    const matFanDark = new THREE.MeshLambertMaterial({ color: 0x262626 });
+    const matShadowApron = new THREE.MeshBasicMaterial({
+      color: 0x282828,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false
+    });
+    const matFence = new THREE.MeshLambertMaterial({ color: 0x8c8c8c, map: this.assets.wallTex || null });
+    const matPilaster = new THREE.MeshLambertMaterial({ color: 0x9c9c9c });
+    const matSandbag = new THREE.MeshLambertMaterial({ color: 0x747474 });
+    const matSandbagAlt = new THREE.MeshLambertMaterial({ color: 0x666666 });
 
     const addBuilding = (x, z, w, h, d, rotY = 0, warmRoof = false) => {
       const gy = getTerrainHeight(x, z);
@@ -540,20 +782,125 @@ export class AC130Simulator {
       g.position.set(x, gy, z);
       g.rotation.y = rotY;
 
-      const body = new THREE.Mesh(this.assets.geo.box, warmRoof ? matWallAlt : matWall);
-      body.scale.set(w, h, d);
-      body.position.y = h * 0.5 - 0.8;
+      // Deterministic style hash per building for rooftop variety
+      const styleHash = Math.abs(Math.round(x * 13 + z * 29 + w * 7));
+
+      // Subtle thermal contact shadow apron grounding the building footprint
+      const apron = new THREE.Mesh(this.assets.geo.box, matShadowApron);
+      apron.scale.set(w + 2.4, 0.08, d + 2.4);
+      apron.position.y = 0.08;
+      g.add(apron);
+
+      // Concrete foundation plinth extending cleanly into sloped terrain
+      const plinth = new THREE.Mesh(this.assets.geo.box, matPlinth);
+      plinth.scale.set(w + 0.45, 2.2, d + 0.45);
+      plinth.position.y = -0.35;
+      g.add(plinth);
+
+      // Textured multi-story building facade with world-scaled window bays
+      const bodyGeo = this._makeWorldTiledBoxGeo(w, h, d, 13.5, 10.5);
+      const body = new THREE.Mesh(bodyGeo, warmRoof ? matWallAlt : matWall);
+      body.position.y = h * 0.5 - 0.15;
       g.add(body);
 
-      const roof = new THREE.Mesh(this.assets.geo.box, warmRoof ? matRoofWarm : matRoofCool);
-      roof.scale.set(w + 0.35, 0.42, d + 0.35);
-      roof.position.y = h - 0.65;
+      // Recessed tar-and-gravel roof deck
+      const roofGeo = this._makeWorldTiledBoxGeo(w - 0.4, 0.32, d - 0.4, 11, 11);
+      const roof = new THREE.Mesh(roofGeo, warmRoof ? matRoofWarm : matRoofCool);
+      roof.position.y = h - 0.12;
       g.add(roof);
 
-      const hvac = new THREE.Mesh(this.assets.geo.box, matHvacWarm);
-      hvac.scale.set(Math.min(2.4, w * 0.25), 0.9, Math.min(2.2, d * 0.25));
-      hvac.position.set(w * 0.22, h, d * 0.18);
-      g.add(hvac);
+      // 3D Raised Perimeter Parapet Walls framing the rooftop
+      const pH = 0.72;
+      const pT = 0.42;
+      const pY = h + pH * 0.5 - 0.18;
+      for (const sz of [-(d * 0.5 - pT * 0.5), d * 0.5 - pT * 0.5]) {
+        const wallZ = new THREE.Mesh(this.assets.geo.box, matParapet);
+        wallZ.scale.set(w + 0.16, pH, pT);
+        wallZ.position.set(0, pY, sz);
+        g.add(wallZ);
+      }
+      for (const sx of [-(w * 0.5 - pT * 0.5), w * 0.5 - pT * 0.5]) {
+        const wallX = new THREE.Mesh(this.assets.geo.box, matParapet);
+        wallX.scale.set(pT, pH, d - pT * 2 + 0.16);
+        wallX.position.set(sx, pY, 0);
+        g.add(wallX);
+      }
+
+      // Detailed Rooftop HVAC Chiller Unit (housing + dark circular fan intake + warm vent)
+      const hvacW = Math.min(2.6, w * 0.24);
+      const hvacD = Math.min(2.1, d * 0.22);
+      const hvacX = w * 0.22 * (styleHash % 2 === 0 ? 1 : -1);
+      const hvacZ = d * 0.18;
+      const hvacBox = new THREE.Mesh(this.assets.geo.box, matHvacHousing);
+      hvacBox.scale.set(hvacW, 0.95, hvacD);
+      hvacBox.position.set(hvacX, h + 0.48, hvacZ);
+      g.add(hvacBox);
+      const hvacVent = new THREE.Mesh(this.assets.geo.box, matHvacWarm);
+      hvacVent.scale.set(hvacW * 0.72, 0.22, hvacD * 0.35);
+      hvacVent.position.set(hvacX, h + 0.98, hvacZ - hvacD * 0.22);
+      g.add(hvacVent);
+      const fan = new THREE.Mesh(this.assets.geo.cyl12, matFanDark);
+      fan.scale.set(Math.min(hvacW, hvacD) * 0.55, 0.14, Math.min(hvacW, hvacD) * 0.55);
+      fan.position.set(hvacX, h + 0.96, hvacZ + hvacD * 0.16);
+      g.add(fan);
+
+      // Rooftop Stairwell Bulkhead / Access Penthouse on larger buildings
+      if (w * d >= 110) {
+        const bhW = Math.min(3.4, w * 0.28);
+        const bhD = Math.min(3.0, d * 0.26);
+        const bhX = -hvacX * 0.95;
+        const bhZ = -d * 0.20;
+        const bh = new THREE.Mesh(this.assets.geo.box, matParapet);
+        bh.scale.set(bhW, 1.85, bhD);
+        bh.position.set(bhX, h + 0.92, bhZ);
+        g.add(bh);
+        const bhCap = new THREE.Mesh(this.assets.geo.box, matRoofCool);
+        bhCap.scale.set(bhW + 0.25, 0.22, bhD + 0.25);
+        bhCap.position.set(bhX, h + 1.92, bhZ);
+        g.add(bhCap);
+      }
+
+      // Secondary architectural silhouette accent (water tank / comms mast / skylights)
+      if (styleHash % 3 === 0) {
+        // Elevated cylindrical rooftop water tank on steel frame
+        const tx = -w * 0.26;
+        const tz = d * 0.24;
+        const legs = new THREE.Mesh(this.assets.geo.box, matPlinth);
+        legs.scale.set(1.1, 0.85, 1.1);
+        legs.position.set(tx, h + 0.42, tz);
+        g.add(legs);
+        const tank = new THREE.Mesh(this.assets.geo.cyl12, matHvacHousing);
+        tank.scale.set(1.65, 1.65, 1.65);
+        tank.position.set(tx, h + 1.55, tz);
+        g.add(tank);
+      } else if (styleHash % 3 === 1 && h >= 8.0) {
+        // Tall rooftop communications mast + dish
+        const mx = w * 0.34;
+        const mz = -d * 0.32;
+        const mast = new THREE.Mesh(this.assets.geo.cyl8, matParapet);
+        mast.scale.set(0.18, 4.2, 0.18);
+        mast.position.set(mx, h + 2.1, mz);
+        g.add(mast);
+        const dish = new THREE.Mesh(this.assets.geo.hemiDome, matHvacWarm);
+        dish.scale.set(1.2, 0.55, 1.2);
+        dish.rotation.x = 0.85;
+        dish.position.set(mx, h + 2.9, mz + 0.35);
+        g.add(dish);
+      } else if (w >= 12) {
+        // Industrial rooftop skylight strips
+        for (const sx of [-w * 0.18, w * 0.18]) {
+          const sk = new THREE.Mesh(this.assets.geo.box, matFanDark);
+          sk.scale.set(w * 0.24, 0.28, d * 0.18);
+          sk.position.set(sx, h + 0.12, -d * 0.22);
+          g.add(sk);
+        }
+      }
+
+      // Entry awning / loading dock canopy along front facade
+      const awning = new THREE.Mesh(this.assets.geo.box, matPlinth);
+      awning.scale.set(Math.min(4.2, w * 0.38), 0.24, 1.4);
+      awning.position.set(0, 2.9, d * 0.5 + 0.65);
+      g.add(awning);
 
       this.envGroup.add(g);
       const maxHp = Math.round(280 + w * d * 1.35);
@@ -579,11 +926,28 @@ export class AC130Simulator {
     };
 
     const addWall = (x, z, w, h, d, rotY = 0) => {
-      const m = new THREE.Mesh(this.assets.geo.box, matFence);
-      m.scale.set(w, h, d);
-      m.position.set(x, getTerrainHeight(x, z) + h * 0.5 - 0.4, z);
-      m.rotation.y = rotY;
-      this.envGroup.add(m);
+      const g = new THREE.Group();
+      g.position.set(x, getTerrainHeight(x, z), z);
+      g.rotation.y = rotY;
+
+      const longAxisX = w >= d;
+      const span = longAxisX ? w : d;
+      const wallGeo = this._makeWorldTiledBoxGeo(w, h, d, 5.5, 2.5);
+      const m = new THREE.Mesh(wallGeo, matFence);
+      m.position.y = h * 0.5 - 0.35;
+      g.add(m);
+
+      // Structural concrete pilasters every ~6.5m along the compound wall
+      const pilCount = Math.max(2, Math.floor(span / 6.5) + 1);
+      for (let pi = 0; pi < pilCount; pi++) {
+        const off = -span * 0.5 + (pi / (pilCount - 1)) * span;
+        const pil = new THREE.Mesh(this.assets.geo.box, matPilaster);
+        pil.scale.set(longAxisX ? 0.85 : w + 0.38, h + 0.28, longAxisX ? d + 0.38 : 0.85);
+        pil.position.set(longAxisX ? off : 0, h * 0.5 - 0.22, longAxisX ? 0 : off);
+        g.add(pil);
+      }
+
+      this.envGroup.add(g);
       this.buildings.push({
         type: 'obb',
         kind: 'wall',
@@ -600,7 +964,7 @@ export class AC130Simulator {
         hp: 165,
         maxHp: 165,
         destroyed: false,
-        mesh: m,
+        mesh: g,
         rubbleMesh: null
       });
     };
@@ -609,17 +973,26 @@ export class AC130Simulator {
       const g = new THREE.Group();
       g.position.set(x, getTerrainHeight(x, z), z);
       g.rotation.y = rotY;
-      const m1 = new THREE.Mesh(this.assets.geo.box, matSandbag);
-      m1.scale.set(4.5, 1.1, 0.9);
-      m1.position.set(0, 0.55, 1.4);
-      g.add(m1);
-      const m2 = new THREE.Mesh(this.assets.geo.box, matSandbag);
-      m2.scale.set(0.9, 1.1, 3.0);
-      m2.position.set(-2.0, 0.55, 0);
-      g.add(m2);
-      const m3 = m2.clone();
-      m3.position.x = 2.0;
-      g.add(m3);
+      // Staggered two-course individual sandbag wall (U-shaped fighting position)
+      const addBagRow = (bx, bz, count, alongX) => {
+        for (let tier = 0; tier < 3; tier++) {
+          for (let bi = 0; bi < count; bi++) {
+            const off = (bi - (count - 1) * 0.5) * 0.92 + (tier % 2 === 1 ? 0.32 : 0);
+            const bag = new THREE.Mesh(this.assets.geo.sphere8, (bi + tier) % 2 === 0 ? matSandbag : matSandbagAlt);
+            bag.scale.set(alongX ? 1.05 : 0.65, 0.42, alongX ? 0.65 : 1.05);
+            bag.position.set(bx + (alongX ? off : 0), 0.22 + tier * 0.34, bz + (alongX ? 0 : off));
+            g.add(bag);
+          }
+        }
+      };
+      addBagRow(0, 1.5, 5, true);
+      addBagRow(-2.1, 0, 3, false);
+      addBagRow(2.1, 0, 3, false);
+      // Stowed ammo crate inside fighting position
+      const crate = new THREE.Mesh(this.assets.geo.box, matPlinth);
+      crate.scale.set(0.9, 0.55, 0.65);
+      crate.position.set(-0.7, 0.28, 0.3);
+      g.add(crate);
       this.envGroup.add(g);
     };
 
@@ -644,24 +1017,59 @@ export class AC130Simulator {
     }
 
     this._buildTrees();
+    this._scatterTerrainClutter((activeMap.treeSeed || 4219) + 777);
   }
 
   _buildBridge(bx, bz) {
     const gy = getTerrainHeight(bx, bz) + 2.4;
-    const deckMat = new THREE.MeshLambertMaterial({ color: 0x8c8c8c });
-    const railMat = new THREE.MeshLambertMaterial({ color: 0x686868 });
+    const deckMat = new THREE.MeshLambertMaterial({ color: 0x989898 });
+    const concreteMat = new THREE.MeshLambertMaterial({ color: 0x7a7a7a });
+    const railMat = new THREE.MeshLambertMaterial({ color: 0x626262 });
     const g = new THREE.Group();
     g.position.set(bx, gy, bz);
 
+    // Main concrete bridge girder deck + approach ramps
     const deck = new THREE.Mesh(this.assets.geo.box, deckMat);
-    deck.scale.set(18, 0.85, 9.2);
+    deck.scale.set(19.5, 0.9, 9.6);
     g.add(deck);
 
-    for (const side of [-4.4, 4.4]) {
-      const rail = new THREE.Mesh(this.assets.geo.box, railMat);
-      rail.scale.set(18, 1.25, 0.45);
-      rail.position.set(0, 0.9, side);
-      g.add(rail);
+    // Structural concrete support piers extending into creek bed
+    for (const px of [-6.8, 0, 6.8]) {
+      for (const pz of [-3.4, 3.4]) {
+        const pier = new THREE.Mesh(this.assets.geo.cyl12, concreteMat);
+        pier.scale.set(1.15, 6.2, 1.15);
+        pier.position.set(px, -3.2, pz);
+        g.add(pier);
+      }
+      const crossBeam = new THREE.Mesh(this.assets.geo.box, concreteMat);
+      crossBeam.scale.set(1.3, 0.9, 8.8);
+      crossBeam.position.set(px, -0.75, 0);
+      g.add(crossBeam);
+    }
+
+    // Concrete curbs + parapet rails + vertical stanchion posts
+    for (const side of [-4.45, 4.45]) {
+      const curb = new THREE.Mesh(this.assets.geo.box, concreteMat);
+      curb.scale.set(19.5, 0.45, 0.72);
+      curb.position.set(0, 0.52, side);
+      g.add(curb);
+
+      const topRail = new THREE.Mesh(this.assets.geo.box, railMat);
+      topRail.scale.set(19.5, 0.28, 0.28);
+      topRail.position.set(0, 1.42, side);
+      g.add(topRail);
+
+      const midRail = new THREE.Mesh(this.assets.geo.box, railMat);
+      midRail.scale.set(19.5, 0.22, 0.24);
+      midRail.position.set(0, 0.98, side);
+      g.add(midRail);
+
+      for (let px = -9.0; px <= 9.01; px += 3.0) {
+        const post = new THREE.Mesh(this.assets.geo.box, concreteMat);
+        post.scale.set(0.36, 1.12, 0.36);
+        post.position.set(px, 1.05, side);
+        g.add(post);
+      }
     }
     this.envGroup.add(g);
   }
@@ -692,18 +1100,45 @@ export class AC130Simulator {
   }
 
   _addParkedProp(x, z, rotY) {
+    // Detailed cold parked civilian/utility vehicle (wheels, cab, glass, bumpers)
     const g = new THREE.Group();
     g.position.set(x, getTerrainHeight(x, z), z);
     g.rotation.y = rotY;
-    const bodyMat = new THREE.MeshLambertMaterial({ color: 0x6c6c6c });
-    const b = new THREE.Mesh(this.assets.geo.box, bodyMat);
-    b.scale.set(2.1, 1.2, 4.4);
-    b.position.y = 0.7;
-    g.add(b);
-    const top = new THREE.Mesh(this.assets.geo.box, bodyMat);
-    top.scale.set(1.9, 0.75, 2.2);
-    top.position.set(0, 1.55, -0.2);
-    g.add(top);
+    const bodyMat = new THREE.MeshLambertMaterial({ color: 0x747474 });
+    const darkMat = new THREE.MeshLambertMaterial({ color: 0x3c3c3c });
+    const glassMat = this.assets.mat.glass;
+
+    // Lower body chassis + front/rear bumpers
+    const chassis = new THREE.Mesh(this.assets.geo.box, bodyMat);
+    chassis.scale.set(2.02, 0.78, 4.55);
+    chassis.position.y = 0.78;
+    g.add(chassis);
+    for (const bz of [-2.32, 2.32]) {
+      const bumper = new THREE.Mesh(this.assets.geo.box, darkMat);
+      bumper.scale.set(2.12, 0.24, 0.22);
+      bumper.position.set(0, 0.56, bz);
+      g.add(bumper);
+    }
+
+    // Cabin + dark cold windshield & side windows
+    const cab = new THREE.Mesh(this.assets.geo.box, bodyMat);
+    cab.scale.set(1.86, 0.72, 2.1);
+    cab.position.set(0, 1.50, -0.15);
+    g.add(cab);
+    const glass = new THREE.Mesh(this.assets.geo.box, glassMat);
+    glass.scale.set(1.90, 0.52, 1.72);
+    glass.position.set(0, 1.50, -0.12);
+    g.add(glass);
+
+    // 4 Wheels
+    for (const [wx, wz] of [[-0.98, 1.42], [0.98, 1.42], [-0.98, -1.42], [0.98, -1.42]]) {
+      const wheel = new THREE.Mesh(this.assets.geo.cyl12, darkMat);
+      wheel.rotation.z = Math.PI / 2;
+      wheel.scale.set(0.84, 0.34, 0.84);
+      wheel.position.set(wx, 0.42, wz);
+      g.add(wheel);
+    }
+
     this.envGroup.add(g);
 
     // Register parked prop as a solid destructible OBB obstacle so NPCs & vehicles collide and path around it
@@ -731,9 +1166,13 @@ export class AC130Simulator {
   }
 
   _buildTrees() {
-    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4e4e4e });
-    const foliageMat = new THREE.MeshLambertMaterial({ color: 0x646464 });
-    const coneGeo = new THREE.ConeGeometry(2.3, 7.2, 6);
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x484848 });
+    const foliageLowMat = new THREE.MeshLambertMaterial({ color: 0x5c5c5c });
+    const foliageMidMat = new THREE.MeshLambertMaterial({ color: 0x686868 });
+    const foliageTopMat = new THREE.MeshLambertMaterial({ color: 0x747474 });
+    const coneLow = new THREE.ConeGeometry(2.55, 3.8, 7);
+    const coneMid = new THREE.ConeGeometry(2.05, 3.6, 7);
+    const coneTop = new THREE.ConeGeometry(1.35, 3.1, 7);
 
     let seed = activeMap.treeSeed || 4219;
     const rand = () => {
@@ -746,9 +1185,16 @@ export class AC130Simulator {
     const roads = Array.isArray(activeMap.roads) ? activeMap.roads : [];
     const count = activeMap.treeCount !== undefined ? activeMap.treeCount : 95;
 
-    for (let i = 0; i < count; i++) {
-      const x = (rand() - 0.5) * 320;
-      const z = (rand() - 0.5) * 320;
+    const trunks = new THREE.InstancedMesh(this.assets.geo.cyl8, trunkMat, count);
+    const lows = new THREE.InstancedMesh(coneLow, foliageLowMat, count);
+    const mids = new THREE.InstancedMesh(coneMid, foliageMidMat, count);
+    const tops = new THREE.InstancedMesh(coneTop, foliageTopMat, count);
+    const dummy = new THREE.Object3D();
+    let placed = 0;
+
+    for (let i = 0; i < count * 2 && placed < count; i++) {
+      const x = (rand() - 0.5) * 340;
+      const z = (rand() - 0.5) * 340;
       if (Math.hypot(x - lzPt.x, z - lzPt.y) < 22) continue;
       if (Math.hypot(x - startPt.x, z - startPt.y) < 16) continue;
       let onRoad = false;
@@ -765,27 +1211,53 @@ export class AC130Simulator {
       if (this._isBlockedByBuilding(x, z, 5)) continue;
 
       const gy = getTerrainHeight(x, z);
-      const sc = 0.75 + rand() * 0.7;
-      const g = new THREE.Group();
-      g.position.set(x, gy, z);
-      const trunk = new THREE.Mesh(this.assets.geo.cyl8, trunkMat);
-      trunk.scale.set(0.55 * sc, 2.4 * sc, 0.55 * sc);
-      trunk.position.y = 1.1 * sc;
-      g.add(trunk);
-      const crown = new THREE.Mesh(coneGeo, foliageMat);
-      crown.scale.set(sc, sc, sc);
-      crown.position.y = 4.6 * sc;
-      g.add(crown);
-      this.envGroup.add(g);
+      const sc = 0.76 + rand() * 0.72;
+      const rotY = rand() * Math.PI * 2;
+
+      dummy.position.set(x, gy + 1.2 * sc, z);
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.set(0.52 * sc, 2.5 * sc, 0.52 * sc);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(placed, dummy.matrix);
+
+      dummy.position.set(x, gy + 3.2 * sc, z);
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      lows.setMatrixAt(placed, dummy.matrix);
+
+      dummy.position.set(x, gy + 5.2 * sc, z);
+      dummy.rotation.set(0, rotY + 0.48, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      mids.setMatrixAt(placed, dummy.matrix);
+
+      dummy.position.set(x, gy + 7.0 * sc, z);
+      dummy.rotation.set(0, rotY + 0.96, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      tops.setMatrixAt(placed, dummy.matrix);
+
+      placed++;
     }
 
+    trunks.count = placed;
+    lows.count = placed;
+    mids.count = placed;
+    tops.count = placed;
+    trunks.instanceMatrix.needsUpdate = true;
+    lows.instanceMatrix.needsUpdate = true;
+    mids.instanceMatrix.needsUpdate = true;
+    tops.instanceMatrix.needsUpdate = true;
+    this.envGroup.add(trunks, lows, mids, tops);
+
     // Scatter ambient distant foliage on surrounding ridges outside the play zone
-    this._scatterHorizonTrees(225, 760, Math.max(80, Math.round(count * 2.2)), (activeMap.treeSeed || 9101) + 4882);
+    this._scatterHorizonTrees(225, 760, Math.max(90, Math.round(count * 2.2)), (activeMap.treeSeed || 9101) + 4882);
   }
 
   _buildRealWorldEnvironment() {
     const osm = activeMap.osm;
-    const terrainGeo = this._createHorizonTerrainGeometry(240, 960, 144, 24);
+    const terrainGeo = this._createHorizonTerrainGeometry(240, 960, 172, 28);
 
     const pos = terrainGeo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
@@ -818,46 +1290,58 @@ export class AC130Simulator {
       const y = getTerrainHeight(x, z);
       pos.setY(i, y);
 
-      let heat = 0.255 + THREE.MathUtils.clamp(y * 0.0036, -0.06, 0.11);
-      heat += (Math.sin(x * 0.43 + z * 0.29) * Math.cos(z * 0.37 - x * 0.19)) * 0.022;
+      // Local slope magnitude gives thermal contrast on hillside cuts, embankments & ridges
+      const hStep = (Math.abs(x) <= 255 && Math.abs(z) <= 255) ? 2.8 : 9.0;
+      const dx = (getTerrainHeight(x + hStep, z) - getTerrainHeight(x - hStep, z)) / (hStep * 2);
+      const dz = (getTerrainHeight(x, z + hStep) - getTerrainHeight(x, z - hStep)) / (hStep * 2);
+      const slopeMag = Math.min(1.0, Math.hypot(dx, dz));
+
+      let heat = 0.25 + THREE.MathUtils.clamp(y * 0.0038, -0.06, 0.11) + slopeMag * 0.068;
+      heat += (Math.sin(x * 0.43 + z * 0.29) * Math.cos(z * 0.37 - x * 0.19)) * 0.024;
 
       if (Math.abs(x) <= 252 && Math.abs(z) <= 252) {
         for (const op of osm.openPolys) {
           if (RealWorldMapLoader.pointInPolygon(x, z, op)) {
-            heat = 0.195;
+            heat = 0.195 + slopeMag * 0.03;
             break;
           }
         }
 
+        // Subtle graded earth shoulder underneath the 3D asphalt road ribbons
         for (let s = 0; s < roadSegs.length; s++) {
           const rs = roadSegs[s];
-          const minX = Math.min(rs.x1, rs.x2) - rs.w - 2;
-          const maxX = Math.max(rs.x1, rs.x2) + rs.w + 2;
+          const minX = Math.min(rs.x1, rs.x2) - rs.w - 2.5;
+          const maxX = Math.max(rs.x1, rs.x2) + rs.w + 2.5;
           if (x < minX || x > maxX) continue;
-          const minZ = Math.min(rs.z1, rs.z2) - rs.w - 2;
-          const maxZ = Math.max(rs.z1, rs.z2) + rs.w + 2;
+          const minZ = Math.min(rs.z1, rs.z2) - rs.w - 2.5;
+          const maxZ = Math.max(rs.z1, rs.z2) + rs.w + 2.5;
           if (z < minZ || z > maxZ) continue;
           const d = this._distToSegment(x, z, rs.x1, rs.z1, rs.x2, rs.z2);
-          if (d < rs.w + 1.8) {
-            const m = 1 - THREE.MathUtils.smoothstep(d, rs.w * 0.6, rs.w + 1.8);
-            heat = Math.max(heat, THREE.MathUtils.lerp(heat, 0.44, m));
+          if (d < rs.w + 2.2) {
+            const m = 1 - THREE.MathUtils.smoothstep(d, rs.w * 0.65, rs.w + 2.2);
+            heat = Math.max(heat, THREE.MathUtils.lerp(heat, 0.345, m * 0.78));
           }
         }
 
         let inWater = false;
+        let nearWater = false;
         for (const wp of osm.waterPolys) {
           if (RealWorldMapLoader.pointInPolygon(x, z, wp)) { inWater = true; break; }
         }
         if (!inWater) {
           for (let s = 0; s < waterSegs.length; s++) {
             const ws = waterSegs[s];
-            if (this._distToSegment(x, z, ws.x1, ws.z1, ws.x2, ws.z2) < ws.w) {
+            const dW = this._distToSegment(x, z, ws.x1, ws.z1, ws.x2, ws.z2);
+            if (dW < ws.w) {
               inWater = true;
               break;
+            } else if (dW < ws.w + 2.6) {
+              nearWater = true;
             }
           }
         }
-        if (inWater) heat = 0.075;
+        if (inWater) heat = 0.07;
+        else if (nearWater) heat = THREE.MathUtils.lerp(heat, 0.15, 0.55);
 
         const dLZ = Math.hypot(x - lz.x, z - lz.y);
         if (dLZ < 14) {
@@ -865,10 +1349,10 @@ export class AC130Simulator {
         }
       } else {
         // Subtle large-scale thermal terrain texture across outer horizon ridges
-        heat += Math.sin(x * 0.014 + z * 0.011) * Math.cos(z * 0.016 - x * 0.009) * 0.032;
+        heat += Math.sin(x * 0.014 + z * 0.011) * Math.cos(z * 0.016 - x * 0.009) * 0.034;
       }
 
-      heat = THREE.MathUtils.clamp(heat, 0.06, 0.49);
+      heat = THREE.MathUtils.clamp(heat, 0.055, 0.52);
       colors[i * 3] = heat;
       colors[i * 3 + 1] = heat;
       colors[i * 3 + 2] = heat;
@@ -876,11 +1360,38 @@ export class AC130Simulator {
 
     terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     terrainGeo.computeVertexNormals();
-    this.envGroup.add(new THREE.Mesh(terrainGeo, new THREE.MeshLambertMaterial({ vertexColors: true })));
+    this.envGroup.add(new THREE.Mesh(
+      terrainGeo,
+      new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        map: this.assets.terrainDetailTex || null
+      })
+    ));
 
-    const matRoofCool = new THREE.MeshLambertMaterial({ color: 0x5c5c5c });
-    const matWall = new THREE.MeshLambertMaterial({ color: 0x949494 });
-    const matHvacWarm = new THREE.MeshBasicMaterial({ color: 0xb6b6b6 });
+    // Crisp 3D asphalt road ribbons conforming to real-world elevation over OSM road centerlines
+    if (Array.isArray(osm.roads) && osm.roads.length > 0) {
+      const osmRibbonRoads = osm.roads.map((r) => ({
+        pts: r.pts,
+        width: r.drivable === false
+          ? Math.max(3.2, (r.width || 2.4) * 1.25)
+          : Math.max(5.4, (r.width || 3.8) * 1.48)
+      }));
+      this._buildRoadRibbons(osmRibbonRoads, 255);
+    }
+
+    const matRoofCool = new THREE.MeshLambertMaterial({
+      color: 0x707070,
+      map: this.assets.roofTex || null
+    });
+    const matWall = new THREE.MeshLambertMaterial({
+      color: 0xa8a8a8,
+      map: this.assets.facadeTex || null
+    });
+    const matBulkhead = new THREE.MeshLambertMaterial({ color: 0x8a8a8a });
+    const matHvacHousing = new THREE.MeshLambertMaterial({ color: 0x989898 });
+    const matHvacFan = new THREE.MeshBasicMaterial({ color: 0x262626 });
+    const matHvacWarm = new THREE.MeshBasicMaterial({ color: 0xd0d0d0 });
+    const matMetalDark = new THREE.MeshLambertMaterial({ color: 0x5c5c5c });
     const bldMats = [matRoofCool, matWall];
 
     for (const b of osm.buildings) {
@@ -899,18 +1410,63 @@ export class AC130Simulator {
         });
         extrudeGeo.rotateX(-Math.PI / 2);
 
+        // Normalize ExtrudeGeometry world-meter UVs to crisp architectural facade & roof tiling
+        const uvAttr = extrudeGeo.attributes && extrudeGeo.attributes.uv;
+        if (uvAttr && uvAttr.array) {
+          const invScale = 1 / 13.0;
+          for (let ui = 0; ui < uvAttr.array.length; ui++) {
+            uvAttr.array[ui] *= invScale;
+          }
+          uvAttr.needsUpdate = true;
+        }
+
         const gy = getTerrainHeight(b.cx, b.cz);
         const bGroup = new THREE.Group();
         const mesh = new THREE.Mesh(extrudeGeo, bldMats);
         mesh.position.set(b.cx, gy - skirt, b.cz);
         bGroup.add(mesh);
 
-        if (b.radius > 7.5) {
-          const hvac = new THREE.Mesh(this.assets.geo.box, matHvacWarm);
-          hvac.scale.set(2.2, 0.85, 1.8);
-          hvac.position.set(b.cx, gy + b.height + 0.35, b.cz);
+        const roofY = gy + b.height;
+        if (b.radius > 6.5) {
+          // Detailed rooftop HVAC chiller with dark exhaust fan and warm thermal grill
+          const hvac = new THREE.Mesh(this.assets.geo.box, matHvacHousing);
+          hvac.scale.set(2.4, 0.9, 1.85);
+          hvac.position.set(b.cx + Math.min(2.2, b.radius * 0.22), roofY + 0.45, b.cz);
           bGroup.add(hvac);
+
+          const fan = new THREE.Mesh(this.assets.geo.cyl8, matHvacFan);
+          fan.scale.set(0.68, 0.14, 0.68);
+          fan.position.set(b.cx + Math.min(2.2, b.radius * 0.22) - 0.35, roofY + 0.94, b.cz);
+          bGroup.add(fan);
+
+          const vent = new THREE.Mesh(this.assets.geo.box, matHvacWarm);
+          vent.scale.set(0.6, 0.24, 1.15);
+          vent.position.set(b.cx + Math.min(2.2, b.radius * 0.22) + 0.65, roofY + 0.88, b.cz);
+          bGroup.add(vent);
         }
+
+        if (b.radius > 10.5) {
+          // Stairwell access penthouse bulkhead on larger commercial/apartment roofs
+          const bh = new THREE.Mesh(this.assets.geo.box, matBulkhead);
+          bh.scale.set(3.2, 1.85, 2.5);
+          bh.position.set(b.cx - Math.min(2.8, b.radius * 0.25), roofY + 0.92, b.cz + Math.min(1.8, b.radius * 0.15));
+          bGroup.add(bh);
+        }
+
+        if (b.height >= 12.5) {
+          // Tall rooftop comms mast + microwave dish
+          const mast = new THREE.Mesh(this.assets.geo.cyl8, matMetalDark);
+          mast.scale.set(0.16, 4.4, 0.16);
+          mast.position.set(b.cx - Math.min(2.0, b.radius * 0.2), roofY + 2.2, b.cz - Math.min(1.6, b.radius * 0.18));
+          bGroup.add(mast);
+
+          const dish = new THREE.Mesh(this.assets.geo.cyl8, matHvacHousing);
+          dish.scale.set(0.95, 0.18, 0.95);
+          dish.rotation.x = 0.65;
+          dish.position.set(b.cx - Math.min(2.0, b.radius * 0.2), roofY + 3.6, b.cz - Math.min(1.6, b.radius * 0.18) + 0.35);
+          bGroup.add(dish);
+        }
+
         this.envGroup.add(bGroup);
 
         const maxHp = Math.round(250 + Math.min(280, b.radius * b.radius * 1.1));
@@ -933,38 +1489,87 @@ export class AC130Simulator {
       }
     }
 
-    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4e4e4e });
-    const foliageMat = new THREE.MeshLambertMaterial({ color: 0x626262 });
-    const coneGeo = new THREE.ConeGeometry(2.4, 7.6, 6);
+    // Instanced multi-tier conifers matching synthetic world fidelity
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4a4a4a });
+    const foliageLowMat = new THREE.MeshLambertMaterial({ color: 0x5c5c5c });
+    const foliageMidMat = new THREE.MeshLambertMaterial({ color: 0x686868 });
+    const foliageTopMat = new THREE.MeshLambertMaterial({ color: 0x747474 });
+    const coneLow = new THREE.ConeGeometry(2.55, 3.8, 7);
+    const coneMid = new THREE.ConeGeometry(2.05, 3.6, 7);
+    const coneTop = new THREE.ConeGeometry(1.35, 3.1, 7);
+
+    const maxTrees = 145;
+    const trunks = new THREE.InstancedMesh(this.assets.geo.cyl8, trunkMat, maxTrees);
+    const lows = new THREE.InstancedMesh(coneLow, foliageLowMat, maxTrees);
+    const mids = new THREE.InstancedMesh(coneMid, foliageMidMat, maxTrees);
+    const tops = new THREE.InstancedMesh(coneTop, foliageTopMat, maxTrees);
+    const dummy = new THREE.Object3D();
 
     let placed = 0;
-    for (let attempt = 0; attempt < 420 && placed < 110; attempt++) {
-      const x = (Math.random() - 0.5) * 380;
-      const z = (Math.random() - 0.5) * 380;
+    for (let attempt = 0; attempt < 620 && placed < maxTrees; attempt++) {
+      const x = (Math.random() - 0.5) * 390;
+      const z = (Math.random() - 0.5) * 390;
       if (Math.hypot(x - lz.x, z - lz.y) < 18) continue;
-      if (this._isBlockedByBuilding(x, z, 4.5)) continue;
+      if (this._isBlockedByBuilding(x, z, 4.5) || this._isBlockedByWater(x, z)) continue;
+
+      let onRoad = false;
+      for (let s = 0; s < roadSegs.length; s++) {
+        const rs = roadSegs[s];
+        if (this._distToSegment(x, z, rs.x1, rs.z1, rs.x2, rs.z2) < rs.w + 3.2) {
+          onRoad = true;
+          break;
+        }
+      }
+      if (onRoad) continue;
 
       let inForest = false;
       for (const fp of osm.forestPolys) {
         if (RealWorldMapLoader.pointInPolygon(x, z, fp)) { inForest = true; break; }
       }
-      if (!inForest && Math.random() > 0.18) continue;
+      if (!inForest && Math.random() > 0.2) continue;
 
       const gy = getTerrainHeight(x, z);
-      const sc = 0.72 + Math.random() * 0.65;
-      const g = new THREE.Group();
-      g.position.set(x, gy, z);
-      const trunk = new THREE.Mesh(this.assets.geo.cyl8, trunkMat);
-      trunk.scale.set(0.5 * sc, 2.2 * sc, 0.5 * sc);
-      trunk.position.y = 1.0 * sc;
-      g.add(trunk);
-      const crown = new THREE.Mesh(coneGeo, foliageMat);
-      crown.scale.set(sc, sc, sc);
-      crown.position.y = 4.6 * sc;
-      g.add(crown);
-      this.envGroup.add(g);
+      const sc = 0.72 + Math.random() * 0.68;
+      const rotY = Math.random() * Math.PI * 2;
+
+      dummy.position.set(x, gy + 1.15 * sc, z);
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.set(0.5 * sc, 2.4 * sc, 0.5 * sc);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(placed, dummy.matrix);
+
+      dummy.position.set(x, gy + 3.1 * sc, z);
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      lows.setMatrixAt(placed, dummy.matrix);
+
+      dummy.position.set(x, gy + 5.1 * sc, z);
+      dummy.rotation.set(0, rotY + 0.5, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      mids.setMatrixAt(placed, dummy.matrix);
+
+      dummy.position.set(x, gy + 6.9 * sc, z);
+      dummy.rotation.set(0, rotY + 1.0, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      tops.setMatrixAt(placed, dummy.matrix);
       placed++;
     }
+
+    trunks.count = placed;
+    lows.count = placed;
+    mids.count = placed;
+    tops.count = placed;
+    trunks.instanceMatrix.needsUpdate = true;
+    lows.instanceMatrix.needsUpdate = true;
+    mids.instanceMatrix.needsUpdate = true;
+    tops.instanceMatrix.needsUpdate = true;
+    this.envGroup.add(trunks, lows, mids, tops);
+
+    // Scatter rocky boulders & thermal scrub across open real-world terrain
+    this._scatterTerrainClutter(55123);
 
     // Subtle ambient distant foliage across surrounding hills beyond the OSM play zone
     this._scatterHorizonTrees(250, 740, 150, 7319);
@@ -7549,8 +8154,8 @@ export class AC130Simulator {
       lookAhead.copy(acPos).addScaledVector(cs.tangent, 25);
     }
     cs.ac130.root.lookAt(lookAhead);
-    // Bank left into the targeting pylon turn as altitude levels off
-    cs.ac130.root.rotateZ(-0.16 - 0.18 * easeFlight);
+    // Bank right into the clockwise targeting pylon turn so starboard guns point down into the AO
+    cs.ac130.root.rotateZ(0.16 + 0.18 * easeFlight);
 
     // Spin all 4 Hercules propellers & pulse wingtip IR strobes
     for (let i = 0; i < cs.ac130.props.length; i++) {
@@ -7570,11 +8175,11 @@ export class AC130Simulator {
     }
 
     // Dynamic cinematic wingman camera:
-    // Sweeps from an angled front-quarter high view above the clouds around to rear-port chase as the AC-130 dives through the clouds!
+    // Sweeps along the starboard (inside-orbit) flank so the glowing gun suite & right-bank dive stay in view!
     const sweepU = Math.min(1, u / 0.68);
     const camAlong = THREE.MathUtils.lerp(18, -32, sweepU);
-    const camOut = THREE.MathUtils.lerp(36, 22, sweepU);
-    const camUp = THREE.MathUtils.lerp(15, 9, sweepU);
+    const camOut = THREE.MathUtils.lerp(-34, -20, sweepU);
+    const camUp = THREE.MathUtils.lerp(13, 7, sweepU);
 
     const chasePos = acPos.clone()
       .addScaledVector(cs.tangent, camAlong)
