@@ -7,6 +7,12 @@ export class ArcadeManager {
   constructor(audio) {
     this.audio = audio;
     this.enabled = false;
+    this.sandboxMode = false;
+    this.sandboxToggles = {
+      zeroSpread: false,
+      noCooldown: false,
+      infiniteAmmo: true
+    };
     this.reset();
   }
 
@@ -22,27 +28,55 @@ export class ArcadeManager {
     // Stackable Arcade Power-Ups
     this.zeroSpreadTimer = 0;
     this.noCooldownTimer = 0;
+    this.infiniteAmmoTimer = 0;
     this.nukes = 0;
     this.maxNukes = 3;
     this.swarms = 0;
-    this.maxSwarms = 3;
+    this.maxSwarms = 15;
+    this._syncHUD();
+  }
+
+  setSandboxMode(flag) {
+    this.sandboxMode = !!flag;
+    if (this.sandboxMode) {
+      this.sandboxToggles.infiniteAmmo = true;
+      this.setEnabled(true);
+    } else {
+      this.sandboxToggles.zeroSpread = false;
+      this.sandboxToggles.noCooldown = false;
+      this.sandboxToggles.infiniteAmmo = false;
+    }
+    this._syncHUD();
+  }
+
+  setSandboxToggle(key, val) {
+    if (!Object.prototype.hasOwnProperty.call(this.sandboxToggles, key)) return;
+    this.sandboxToggles[key] = !!val;
     this._syncHUD();
   }
 
   hasZeroSpread() {
-    return this.enabled && this.zeroSpreadTimer > 0;
+    return this.enabled && (this.zeroSpreadTimer > 0 || (this.sandboxMode && this.sandboxToggles.zeroSpread));
   }
 
   hasNoCooldown() {
-    return this.enabled && (this.noCooldownTimer > 0 || this.zeroSpreadTimer > 0);
+    return this.enabled && (
+      this.noCooldownTimer > 0 ||
+      this.zeroSpreadTimer > 0 ||
+      (this.sandboxMode && (this.sandboxToggles.noCooldown || this.sandboxToggles.zeroSpread))
+    );
   }
 
-  hasNuke() {
-    return this.enabled && this.nukes > 0;
+  hasInfiniteAmmo() {
+    return this.enabled && (this.infiniteAmmoTimer > 0 || (this.sandboxMode && this.sandboxToggles.infiniteAmmo));
   }
 
   hasSwarm() {
-    return this.enabled && this.swarms > 0;
+    return this.enabled && (this.swarms > 0 || this.hasInfiniteAmmo());
+  }
+
+  hasNuke() {
+    return this.enabled && (this.nukes > 0 || this.hasInfiniteAmmo());
   }
 
   grantPowerup(type, worldPos) {
@@ -76,6 +110,40 @@ export class ArcadeManager {
         true
       );
       result.radio = 'Autoloader safeties bypassed — full rapid-fire overdrive!';
+    } else if (type === 'infiniteAmmo') {
+      const wasActive = this.infiniteAmmoTimer > 0;
+      this.infiniteAmmoTimer = Math.min(32, wasActive ? this.infiniteAmmoTimer + 10 : 16);
+      const pts = Math.round(200 * mult);
+      this.score += pts;
+      this.addPopup(worldPos, `∞ INFINITE AMMO! (${Math.round(this.infiniteAmmoTimer)}s) +${pts}`, '#4ade80');
+      this.showCallout(
+        wasActive ? 'INFINITE AMMO EXTENDED!' : 'INFINITE AMMO — FREE ORDNANCE!',
+        `UNLIMITED SWARMS [4] & NUKES [5] ${Math.round(this.infiniteAmmoTimer)}s // +${pts} PTS`,
+        3,
+        true
+      );
+      result.radio = 'Ordnance bay unlocked — infinite Swarm pods & B61 warheads active!';
+    } else if (type === 'swarm') {
+      if (this.swarms < this.maxSwarms) {
+        const added = Math.min(5, this.maxSwarms - this.swarms);
+        this.swarms += added;
+        const pts = Math.round(175 * mult);
+        this.score += pts;
+        this.addPopup(worldPos, `✦ +${added} SWARM [${this.swarms}/${this.maxSwarms}] +${pts}`, '#c084fc');
+        this.showCallout(
+          `+${added} MISSILE SWARMS! [${this.swarms}/${this.maxSwarms}]`,
+          `PRESS [4] TO ARM 10-POD HOMING SWARM // +${pts} PTS`,
+          3,
+          true
+        );
+        result.radio = `AGM-176 Swarm Rack reloaded (+${added}, ${this.swarms}/${this.maxSwarms} banked on Station 4).`;
+      } else {
+        const pts = Math.round(400 * mult);
+        this.score += pts;
+        this.addPopup(worldPos, `✦ SWARM RACK FULL! +${pts}`, '#c084fc');
+        this.showCallout(`SWARM RACK FULL [${this.maxSwarms}/${this.maxSwarms}]!`, `BONUS OVERFLOW // +${pts} PTS`, 2, true);
+        result.radio = `Station 4 swarm missile rack at maximum capacity (${this.maxSwarms}/${this.maxSwarms}).`;
+      }
     } else if (type === 'nuke') {
       if (this.nukes < this.maxNukes) {
         this.nukes++;
@@ -84,37 +152,17 @@ export class ArcadeManager {
         this.addPopup(worldPos, `☢ +1 NUKE [${this.nukes}/${this.maxNukes}] +${pts}`, '#fb923c');
         this.showCallout(
           `+1 TACTICAL NUKE! [${this.nukes}/${this.maxNukes}]`,
-          `PRESS [4] TO ARM B61 WARHEAD // +${pts} PTS`,
+          `PRESS [5] TO ARM B61 WARHEAD // +${pts} PTS`,
           3,
           true
         );
-        result.radio = `B61 tactical warhead armed on Station 4 (${this.nukes}/${this.maxNukes} banked).`;
+        result.radio = `B61 tactical warhead armed on Station 5 (${this.nukes}/${this.maxNukes} banked).`;
       } else {
         const pts = Math.round(500 * mult);
         this.score += pts;
         this.addPopup(worldPos, `☢ NUKE BAY FULL! +${pts}`, '#fb923c');
-        this.showCallout('NUKE BAY FULL [3/3]!', `BONUS OVERFLOW // +${pts} PTS`, 2, true);
-        result.radio = 'Station 4 nuclear bay at maximum capacity (3/3).';
-      }
-    } else if (type === 'swarm') {
-      if (this.swarms < this.maxSwarms) {
-        this.swarms++;
-        const pts = Math.round(175 * mult);
-        this.score += pts;
-        this.addPopup(worldPos, `✦ +1 SWARM [${this.swarms}/${this.maxSwarms}] +${pts}`, '#c084fc');
-        this.showCallout(
-          `+1 MISSILE SWARM! [${this.swarms}/${this.maxSwarms}]`,
-          `PRESS [5] TO ARM 10-POD HOMING SWARM // +${pts} PTS`,
-          3,
-          true
-        );
-        result.radio = `AGM-176 Swarm Pod armed on Station 5 (${this.swarms}/${this.maxSwarms} banked).`;
-      } else {
-        const pts = Math.round(400 * mult);
-        this.score += pts;
-        this.addPopup(worldPos, `✦ SWARM PODS FULL! +${pts}`, '#c084fc');
-        this.showCallout('SWARM PODS FULL [3/3]!', `BONUS OVERFLOW // +${pts} PTS`, 2, true);
-        result.radio = 'Station 5 swarm missile rack at maximum capacity (3/3).';
+        this.showCallout(`NUKE BAY FULL [${this.maxNukes}/${this.maxNukes}]!`, `BONUS OVERFLOW // +${pts} PTS`, 2, true);
+        result.radio = `Station 5 nuclear bay at maximum capacity (${this.maxNukes}/${this.maxNukes}).`;
       }
     }
 
@@ -125,33 +173,39 @@ export class ArcadeManager {
     return result;
   }
 
-  consumeNuke() {
-    if (!this.enabled || this.nukes <= 0) return false;
-    this.nukes--;
+  consumeSwarm() {
+    if (!this.enabled) return false;
+    if (this.hasInfiniteAmmo()) {
+      this._syncHUD();
+      return true;
+    }
+    if (this.swarms <= 0) return false;
+    this.swarms--;
     this._syncHUD();
     return true;
   }
 
-  consumeSwarm() {
-    if (!this.enabled || this.swarms <= 0) return false;
-    this.swarms--;
+  consumeNuke() {
+    if (!this.enabled) return false;
+    if (this.hasInfiniteAmmo()) {
+      this._syncHUD();
+      return true;
+    }
+    if (this.nukes <= 0) return false;
+    this.nukes--;
     this._syncHUD();
     return true;
   }
 
   setEnabled(flag) {
     this.enabled = !!flag;
-    document.getElementById('arcade-hud').classList.toggle('hidden-ui', !this.enabled);
-    if (!this.enabled) {
-      document.getElementById('arcade-callout').classList.add('hidden-ui');
-      this.popups = [];
+    if (typeof document !== 'undefined') {
+      document.getElementById('arcade-hud')?.classList.toggle('hidden-ui', !this.enabled);
+      if (!this.enabled) {
+        document.getElementById('arcade-callout')?.classList.add('hidden-ui');
+        this.popups = [];
+      }
     }
-    const labelShort = this.enabled ? 'ARCADE: ON [X]' : 'ARCADE: OFF [X]';
-    const btnHud = document.getElementById('btn-arcade');
-    btnHud.textContent = labelShort;
-    btnHud.classList.toggle('arcade-on', this.enabled);
-    document.getElementById('btn-pause-arcade').textContent = `ARCADE MODE: ${this.enabled ? 'ON' : 'OFF'} [X]`;
-    document.getElementById('btn-brief-arcade').textContent = this.enabled ? 'MODE: ARCADE [X]' : 'MODE: REALISTIC [X]';
     this._syncHUD();
   }
 
@@ -166,7 +220,7 @@ export class ArcadeManager {
     }
     if (this.calloutTimer > 0) {
       this.calloutTimer -= dt;
-      if (this.calloutTimer <= 0) {
+      if (this.calloutTimer <= 0 && typeof document !== 'undefined') {
         const el = document.getElementById('arcade-callout');
         if (el) el.classList.add('hidden-ui');
       }
@@ -178,6 +232,10 @@ export class ArcadeManager {
     }
     if (this.noCooldownTimer > 0) {
       this.noCooldownTimer = Math.max(0, this.noCooldownTimer - dt);
+      powerupChanged = true;
+    }
+    if (this.infiniteAmmoTimer > 0) {
+      this.infiniteAmmoTimer = Math.max(0, this.infiniteAmmoTimer - dt);
       powerupChanged = true;
     }
     if (powerupChanged) {
@@ -206,14 +264,16 @@ export class ArcadeManager {
     if (!this.enabled) return;
     if (typeof document !== 'undefined') {
       const box = document.getElementById('arcade-callout');
+      const inner = document.getElementById('arcade-callout-inner') || box;
       const tEl = document.getElementById('arcade-callout-title');
       const sEl = document.getElementById('arcade-callout-sub');
-      if (box && tEl && sEl) {
+      if (box && inner && tEl && sEl) {
         tEl.textContent = title;
         sEl.textContent = sub;
-        box.classList.remove('hidden-ui', 'arcade-pop');
-        void box.offsetWidth; // restart keyframe animation cleanly
-        box.classList.add('arcade-pop');
+        box.classList.remove('hidden-ui');
+        inner.classList.remove('arcade-pop');
+        void inner.offsetWidth; // restart keyframe animation cleanly
+        inner.classList.add('arcade-pop');
       }
     }
     this.calloutTimer = 2.25;
@@ -365,50 +425,74 @@ export class ArcadeManager {
 
   _syncPowerupHUD() {
     if (typeof document === 'undefined') return;
+    const spreadActive = this.hasZeroSpread();
     const rowSpread = document.getElementById('pu-row-spread');
     const timeSpread = document.getElementById('pu-time-spread');
     if (rowSpread && timeSpread) {
-      rowSpread.classList.toggle('hidden-ui', this.zeroSpreadTimer <= 0);
-      if (this.zeroSpreadTimer > 0) {
-        timeSpread.textContent = `${this.zeroSpreadTimer.toFixed(1)}s`;
+      rowSpread.classList.toggle('hidden-ui', !spreadActive);
+      if (spreadActive) {
+        timeSpread.textContent = (this.sandboxMode && this.sandboxToggles.zeroSpread && this.zeroSpreadTimer <= 0)
+          ? '∞'
+          : `${this.zeroSpreadTimer.toFixed(1)}s`;
       }
     }
 
+    const overActive = this.hasNoCooldown();
     const rowOver = document.getElementById('pu-row-overdrive');
     const timeOver = document.getElementById('pu-time-overdrive');
     const effOverdriveTime = Math.max(this.noCooldownTimer, this.zeroSpreadTimer);
     if (rowOver && timeOver) {
-      rowOver.classList.toggle('hidden-ui', effOverdriveTime <= 0);
-      if (effOverdriveTime > 0) {
-        timeOver.textContent = `${effOverdriveTime.toFixed(1)}s`;
+      rowOver.classList.toggle('hidden-ui', !overActive);
+      if (overActive) {
+        timeOver.textContent = (this.sandboxMode && (this.sandboxToggles.noCooldown || this.sandboxToggles.zeroSpread) && effOverdriveTime <= 0)
+          ? '∞'
+          : `${effOverdriveTime.toFixed(1)}s`;
       }
     }
 
-    const countNuke = document.getElementById('pu-count-nuke');
-    if (countNuke) {
-      countNuke.textContent = `${this.nukes} / ${this.maxNukes}`;
+    const infActive = this.hasInfiniteAmmo();
+    const rowInf = document.getElementById('pu-row-infammo');
+    const timeInf = document.getElementById('pu-time-infammo');
+    if (rowInf && timeInf) {
+      rowInf.classList.toggle('hidden-ui', !infActive);
+      if (infActive) {
+        timeInf.textContent = (this.sandboxMode && this.sandboxToggles.infiniteAmmo && this.infiniteAmmoTimer <= 0)
+          ? '∞'
+          : `${this.infiniteAmmoTimer.toFixed(1)}s`;
+      }
     }
 
     const countSwarm = document.getElementById('pu-count-swarm');
     if (countSwarm) {
-      countSwarm.textContent = `${this.swarms} / ${this.maxSwarms}`;
+      countSwarm.textContent = infActive ? '∞' : `${this.swarms} / ${this.maxSwarms}`;
     }
 
-    const btnNuke = document.getElementById('btn-wpn-3');
-    if (btnNuke) {
-      btnNuke.classList.toggle('hidden-ui', !this.enabled);
-      btnNuke.textContent = `4: NUKE [${this.nukes}/${this.maxNukes}]`;
-      btnNuke.classList.toggle('nuke-armed', this.nukes > 0);
-      btnNuke.classList.toggle('nuke-empty', this.nukes <= 0);
+    const countNuke = document.getElementById('pu-count-nuke');
+    if (countNuke) {
+      countNuke.textContent = infActive ? '∞' : `${this.nukes} / ${this.maxNukes}`;
     }
 
-    const btnSwarm = document.getElementById('btn-wpn-4');
-    if (btnSwarm) {
-      btnSwarm.classList.toggle('hidden-ui', !this.enabled);
-      btnSwarm.textContent = `5: SWARM [${this.swarms}/${this.maxSwarms}]`;
-      btnSwarm.classList.toggle('swarm-armed', this.swarms > 0);
-      btnSwarm.classList.toggle('nuke-empty', this.swarms <= 0);
+    // Helldivers 2–style Left Weapon Cards (Slot 4 = Swarm, Slot 5 = Nuke)
+    const cardSwarm = document.getElementById('btn-wpn-3');
+    if (cardSwarm) {
+      cardSwarm.classList.toggle('hidden-ui', !this.enabled);
+      cardSwarm.classList.toggle('swarm-armed', this.hasSwarm());
+      cardSwarm.classList.toggle('wpn-empty', !this.hasSwarm());
     }
+    const cardNuke = document.getElementById('btn-wpn-4');
+    if (cardNuke) {
+      cardNuke.classList.toggle('hidden-ui', !this.enabled);
+      cardNuke.classList.toggle('nuke-armed', this.hasNuke());
+      cardNuke.classList.toggle('wpn-empty', !this.hasNuke());
+    }
+
+    // Sandbox toggle buttons sync
+    const sbSpread = document.getElementById('sb-toggle-spread');
+    const sbOver = document.getElementById('sb-toggle-overdrive');
+    const sbInf = document.getElementById('sb-toggle-infammo');
+    if (sbSpread) sbSpread.classList.toggle('sb-on', !!this.sandboxToggles.zeroSpread);
+    if (sbOver) sbOver.classList.toggle('sb-on', !!this.sandboxToggles.noCooldown);
+    if (sbInf) sbInf.classList.toggle('sb-on', !!this.sandboxToggles.infiniteAmmo);
   }
 
   _syncHUD() {

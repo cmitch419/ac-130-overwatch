@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   APP_VERSION,
   WEAPONS,
+  CUSTOM_LEVELS,
   DEFAULT_MAP_DATA,
   activeMap,
   setActiveMap,
@@ -36,15 +37,22 @@ export class AC130Simulator {
     this.lbVersionFilter = APP_VERSION;
     this.lbModeFilter = 'ARCADE';
     this.lbShowSetup = false;
-    this.prevStateBeforeLeaderboard = 'BRIEFING';
+    this.prevStateBeforeLeaderboard = 'MAIN_MENU';
+    this.prevStateBeforeSettings = 'MAIN_MENU';
+    this.victoryLeaderboardOpen = false;
     this.lastEndedVictory = false;
     this.onlineSubmittedThisRun = false;
     this.playTimeSec = 0;
     this.regulationSnapshot = null;
 
-    this.state = 'BRIEFING';
-    this.prevStateBeforeInspector = 'BRIEFING';
-    this.prevStateBeforeRealMap = 'BRIEFING';
+    this.state = 'MAIN_MENU';
+    this.selectedMode = 'REALISTIC'; // REALISTIC | ARCADE | SANDBOX
+    this.sandboxMode = false;
+    this.currentLevelIdx = 0;        // 0..CUSTOM_LEVELS.length-1, or -1 for Real-World AO
+    this.unlockedLevelIdx = this._loadUnlockedLevelIdx();
+    this.cutscene = null;
+    this.cutsceneGroup = null;
+    this.prevStateBeforeInspector = 'SETTINGS';
     this.endlessMode = false;
     this.clock = new THREE.Clock();
     this.elapsed = 0;
@@ -145,9 +153,34 @@ export class AC130Simulator {
     this._resetMissionEntities();
     this._bindEvents();
     this._onResize();
+    this._initMainMenuUI();
 
     this.animate = this.animate.bind(this);
     requestAnimationFrame(this.animate);
+  }
+
+  _loadUnlockedLevelIdx() {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('ac130_unlocked_level_v1') : null;
+      const n = parseInt(raw, 10);
+      if (Number.isFinite(n) && n >= 0) return Math.min(CUSTOM_LEVELS.length - 1, n);
+    } catch {}
+    return 0;
+  }
+
+  _saveUnlockedLevelIdx(idx) {
+    this.unlockedLevelIdx = THREE.MathUtils.clamp(idx, 0, CUSTOM_LEVELS.length - 1);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('ac130_unlocked_level_v1', String(this.unlockedLevelIdx));
+      }
+    } catch {}
+  }
+
+  _initMainMenuUI() {
+    const verEl = document.getElementById('menu-version-tag');
+    if (verEl) verEl.textContent = `RELEASE v${APP_VERSION}`;
+    this._syncMainMenuAuthUI();
   }
 
   _initRendererAndScenes() {
@@ -295,8 +328,8 @@ export class AC130Simulator {
     this._buildSpawnEntries();
 
     this.orbitAltitude = 142 + (activeMap.orbitAltOffset || 0);
-    document.getElementById('hud-ao-label').textContent = `AO: ${activeMap.name}`;
-    document.getElementById('brief-ao-badge').textContent = `AO: ${activeMap.name}`;
+    const hudAo = document.getElementById('hud-ao-label');
+    if (hudAo) hudAo.textContent = `AO: ${activeMap.name}`;
   }
 
   _createHorizonTerrainGeometry(innerHalf = 220, outerHalf = 960, innerSegs = 124, outerSegs = 24) {
@@ -416,6 +449,23 @@ export class AC130Simulator {
     const pos = terrainGeo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
 
+    const creek = activeMap.creekSpec || null;
+    const lzPt = activeMap.waypoints.LZ;
+    const roadSegs = [];
+    const activeRoads = Array.isArray(activeMap.roads) ? activeMap.roads : [];
+    for (let ri = 0; ri < activeRoads.length; ri++) {
+      const r = activeRoads[ri];
+      if (!r.pts || r.pts.length < 2) continue;
+      const halfW = Math.max(2.6, (r.width || 6.4) * 0.55);
+      for (let pi = 0; pi < r.pts.length - 1; pi++) {
+        roadSegs.push({
+          x1: r.pts[pi].x, z1: r.pts[pi].z,
+          x2: r.pts[pi + 1].x, z2: r.pts[pi + 1].z,
+          halfW
+        });
+      }
+    }
+
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
@@ -426,31 +476,34 @@ export class AC130Simulator {
       let heat = 0.26 + Math.sin(x * 0.07) * Math.cos(z * 0.07) * 0.036;
       heat += THREE.MathUtils.clamp(y * 0.0085, -0.05, 0.11);
 
-      const creekFade = 1 - THREE.MathUtils.smoothstep(distCenter, 225, 360);
-      const creekCenter = 52 + Math.sin(z * 0.035) * 8;
-      const distCreek = Math.abs(x - creekCenter);
-      if (distCreek < 6.5 && creekFade > 0.01) {
-        const wMask = (1 - THREE.MathUtils.smoothstep(distCreek, 2.5, 6.5)) * creekFade;
-        heat = THREE.MathUtils.lerp(heat, 0.075, wMask);
+      let distCreek = 999;
+      let creekFade = 0;
+      if (creek) {
+        creekFade = 1 - THREE.MathUtils.smoothstep(distCenter, 225, 360);
+        const creekCenter = creek.xBase + Math.sin(z * creek.freq) * creek.amp;
+        distCreek = Math.abs(x - creekCenter);
+        if (distCreek < creek.width && creekFade > 0.01) {
+          const wMask = (1 - THREE.MathUtils.smoothstep(distCreek, 2.5, creek.width)) * creekFade;
+          heat = THREE.MathUtils.lerp(heat, 0.075, wMask);
+        }
       }
 
       const roadFade = 1 - THREE.MathUtils.smoothstep(distCenter, 255, 390);
-      if (roadFade > 0.01) {
-        const distNS = Math.abs(x);
-        const distEW = Math.abs(z);
-        const distLZRoad = this._distToSegment(x, z, 0, 12, 74, 74);
-
+      if (roadFade > 0.01 && roadSegs.length > 0) {
         let roadMask = 0;
-        if (distNS < 6.2) roadMask = Math.max(roadMask, 1 - THREE.MathUtils.smoothstep(distNS, 3.6, 6.2));
-        if (distEW < 6.2) roadMask = Math.max(roadMask, 1 - THREE.MathUtils.smoothstep(distEW, 3.6, 6.2));
-        if (distLZRoad < 4.5) roadMask = Math.max(roadMask, 1 - THREE.MathUtils.smoothstep(distLZRoad, 2.6, 4.5));
-
-        if (roadMask > 0 && (distCreek > 5.0 || creekFade < 0.2)) {
+        for (let si = 0; si < roadSegs.length; si++) {
+          const s = roadSegs[si];
+          const d = this._distToSegment(x, z, s.x1, s.z1, s.x2, s.z2);
+          if (d < s.halfW + 2.2) {
+            roadMask = Math.max(roadMask, 1 - THREE.MathUtils.smoothstep(d, s.halfW * 0.72, s.halfW + 2.2));
+          }
+        }
+        if (roadMask > 0 && (!creek || distCreek > 5.0 || creekFade < 0.2)) {
           heat = THREE.MathUtils.lerp(heat, 0.43, roadMask * roadFade);
         }
       }
 
-      const distLZ = Math.hypot(x - 74, z - 74);
+      const distLZ = Math.hypot(x - lzPt.x, z - lzPt.y);
       if (distLZ < 14) {
         heat = THREE.MathUtils.lerp(heat, 0.35, 1 - THREE.MathUtils.smoothstep(distLZ, 10, 14));
       }
@@ -468,7 +521,9 @@ export class AC130Simulator {
     terrainGeo.computeVertexNormals();
     this.envGroup.add(new THREE.Mesh(terrainGeo, new THREE.MeshLambertMaterial({ vertexColors: true })));
 
-    this._buildBridge(52, 0);
+    if (activeMap.bridgeSpec) {
+      this._buildBridge(activeMap.bridgeSpec.x, activeMap.bridgeSpec.z);
+    }
 
     const matWall = new THREE.MeshLambertMaterial({ color: 0x8a8a8a });
     const matWallAlt = new THREE.MeshLambertMaterial({ color: 0x9c9c9c });
@@ -567,30 +622,25 @@ export class AC130Simulator {
       this.envGroup.add(g);
     };
 
-    addBuilding(-24, -22, 13, 8.5, 10, 0.04, false);
-    addBuilding(-42, -26, 10, 6.2, 11, -0.08, true);
-    addBuilding(-28, 22, 12, 7.8, 12, 0.02, false);
-    addBuilding(-54, 18, 11, 6.0, 9, 0.12, true);
-    addBuilding(22, -24, 15, 9.5, 11, -0.05, false);
-    addBuilding(20, -44, 10, 6.5, 9, 0.10, false);
-    addBuilding(34, 18, 13, 9.0, 10, 0.03, true);
-    addBuilding(20, 44, 14, 7.2, 10, -0.04, false);
-    addBuilding(46, 36, 10, 11.5, 10, 0.0, false);
-    addBuilding(-14, 48, 12, 6.8, 9, 0.08, false);
-    addBuilding(78, -22, 12, 7.5, 11, -0.1, true);
-    addBuilding(86, 26, 11, 6.5, 9, 0.05, false);
+    const bSpec = activeMap.buildingsSpec || DEFAULT_MAP_DATA.buildingsSpec;
+    for (const [bx, bz, bw, bh, bd, rotY, warmRoof] of bSpec) {
+      addBuilding(bx, bz, bw, bh, bd, rotY, warmRoof);
+    }
 
-    addWall(34, 52, 26, 2.5, 0.7, 0);
-    addWall(12, 34, 0.7, 2.5, 22, 0);
-    addWall(-34, -8, 18, 2.2, 0.7, 0);
-    addSandbagNest(-14, -12, 0.4);
-    addSandbagNest(16, 14, -2.4);
-    addSandbagNest(42, 4, -1.5);
-    addSandbagNest(58, 62, -2.2);
+    const wSpec = activeMap.wallsSpec || DEFAULT_MAP_DATA.wallsSpec;
+    for (const [wx, wz, ww, wh, wd, rotY] of wSpec) {
+      addWall(wx, wz, ww, wh, wd, rotY);
+    }
 
-    this._addParkedProp(-18, -14, 0.25);
-    this._addParkedProp(28, 28, -1.2);
-    this._addParkedProp(-42, 12, 1.5);
+    const sSpec = activeMap.sandbagsSpec || DEFAULT_MAP_DATA.sandbagsSpec;
+    for (const [sx, sz, rotY] of sSpec) {
+      addSandbagNest(sx, sz, rotY);
+    }
+
+    const pSpec = activeMap.parkedSpec || DEFAULT_MAP_DATA.parkedSpec;
+    for (const [px, pz, rotY] of pSpec) {
+      this._addParkedProp(px, pz, rotY);
+    }
 
     this._buildTrees();
   }
@@ -684,17 +734,33 @@ export class AC130Simulator {
     const foliageMat = new THREE.MeshLambertMaterial({ color: 0x646464 });
     const coneGeo = new THREE.ConeGeometry(2.3, 7.2, 6);
 
-    let seed = 4219;
+    let seed = activeMap.treeSeed || 4219;
     const rand = () => {
       seed = (seed * 16807) % 2147483647;
       return (seed - 1) / 2147483646;
     };
 
-    for (let i = 0; i < 95; i++) {
+    const lzPt = activeMap.waypoints.LZ;
+    const startPt = activeMap.waypoints.START;
+    const roads = Array.isArray(activeMap.roads) ? activeMap.roads : [];
+    const count = activeMap.treeCount !== undefined ? activeMap.treeCount : 95;
+
+    for (let i = 0; i < count; i++) {
       const x = (rand() - 0.5) * 320;
       const z = (rand() - 0.5) * 320;
-      if (Math.abs(x) < 12 || Math.abs(z) < 12) continue;
-      if (Math.hypot(x - 74, z - 74) < 22) continue;
+      if (Math.hypot(x - lzPt.x, z - lzPt.y) < 22) continue;
+      if (Math.hypot(x - startPt.x, z - startPt.y) < 16) continue;
+      let onRoad = false;
+      for (let ri = 0; ri < roads.length && !onRoad; ri++) {
+        const pts = roads[ri].pts || [];
+        for (let pi = 0; pi < pts.length - 1; pi++) {
+          if (this._distToSegment(x, z, pts[pi].x, pts[pi].z, pts[pi + 1].x, pts[pi + 1].z) < 10.5) {
+            onRoad = true;
+            break;
+          }
+        }
+      }
+      if (onRoad) continue;
       if (this._isBlockedByBuilding(x, z, 5)) continue;
 
       const gy = getTerrainHeight(x, z);
@@ -713,7 +779,7 @@ export class AC130Simulator {
     }
 
     // Scatter ambient distant foliage on surrounding ridges outside the play zone
-    this._scatterHorizonTrees(225, 760, 220, 9101);
+    this._scatterHorizonTrees(225, 760, Math.max(80, Math.round(count * 2.2)), (activeMap.treeSeed || 9101) + 4882);
   }
 
   _buildRealWorldEnvironment() {
@@ -1269,9 +1335,10 @@ export class AC130Simulator {
 
   _getGroundHeight(x, z) {
     const base = getTerrainHeight(x, z);
-    if (!activeMap.isRealWorld && Math.abs(z) < 4.5 && Math.abs(x - 52) < 12.5) {
-      const deckY = getTerrainHeight(52, 0) + 2.82;
-      const dx = Math.abs(x - 52);
+    const br = !activeMap.isRealWorld ? activeMap.bridgeSpec : null;
+    if (br && Math.abs(z - br.z) < 4.5 && Math.abs(x - br.x) < 12.5) {
+      const deckY = getTerrainHeight(br.x, br.z) + 2.82;
+      const dx = Math.abs(x - br.x);
       const t = 1 - THREE.MathUtils.smoothstep(dx, 8.2, 12.5);
       return THREE.MathUtils.lerp(base, Math.max(base, deckY), t);
     }
@@ -2431,7 +2498,7 @@ export class AC130Simulator {
     const btnSet = document.getElementById('btn-set-wp');
     const btnAuto = document.getElementById('btn-auto-obj');
     if (btnSet) btnSet.classList.toggle('active', !!this.manualWaypoint);
-    if (btnAuto) btnAuto.classList.toggle('active', !this.manualWaypoint);
+    if (btnAuto) btnAuto.classList.toggle('hidden-ui', !this.manualWaypoint);
   }
 
   _setSquadWaypoint(x, z) {
@@ -2913,12 +2980,13 @@ export class AC130Simulator {
   _updateCombat(dt) {
     this.playTimeSec += dt;
     const overdrive = this.arcade.hasNoCooldown();
+    const infAmmo = this.arcade.hasInfiniteAmmo();
     for (let i = 0; i < 5; i++) {
       if (this.weaponCooldowns[i] > 0) this.weaponCooldowns[i] = Math.max(0, this.weaponCooldowns[i] - dt);
     }
 
-    if (overdrive) {
-      // No-cooldown Overdrive prevents 25mm barrel overheat completely
+    if (overdrive || infAmmo) {
+      // Overdrive & Infinite Ammo prevent 25mm barrel overheat completely
       this.gatlingOverheated = false;
       this.gatlingHeat = Math.max(0, this.gatlingHeat - dt * 1.4);
     } else if (this.isFiring && this.weaponIdx === 2 && !this.gatlingOverheated) {
@@ -2959,12 +3027,13 @@ export class AC130Simulator {
     }
 
     this.spawnTimer -= dt;
+    const levelScale = activeMap.enemyScale || 1.0;
     const aliveEnemies = this.enemies.filter((e) => e.alive).length;
-    const maxEnemies = this.endlessMode ? 24 : 14 + this.phase * 3;
+    const maxEnemies = Math.round((this.endlessMode ? 24 : 14 + this.phase * 3) * levelScale);
     const aliveVeh = this.vehicles.filter((v) => v.alive).length;
-    const maxVeh = this.endlessMode ? 4 : 3;
+    const maxVeh = this.endlessMode ? 4 : Math.max(3, Math.round(3 * levelScale));
     if (this.spawnTimer <= 0 && aliveEnemies < maxEnemies) {
-      this.spawnTimer = this.endlessMode ? 8.0 : 11.2 - this.phase * 1.4;
+      this.spawnTimer = (this.endlessMode ? 8.0 : 11.2 - this.phase * 1.4) / Math.sqrt(levelScale);
       const troopCount = 3 + Math.floor(Math.random() * 2);
       const includeRpg = Math.random() < 0.42;
       // Realistic reinforcements: either ride in on a 6x6 troop transport along roads, or infiltrate on foot from the outer edge
@@ -3531,7 +3600,7 @@ export class AC130Simulator {
     }
 
     // Full 3D rigid-body launch / flip impulse (works on kill AND on already-destroyed wrecks!)
-    const power = (wpn.id === 3 ? 38.0 : (wpn.id === 0 ? 22.0 : (wpn.id === 4 ? 14.0 : (wpn.id === 1 ? 11.5 : 4.2)))) * falloff / v.mass;
+    const power = (wpn.id === 4 ? 38.0 : (wpn.id === 0 ? 22.0 : (wpn.id === 3 ? 14.0 : (wpn.id === 1 ? 11.5 : 4.2)))) * falloff / v.mass;
     v.physSleeping = false;
     this.navDirty = true;
     v.vel.x += awayX * power * (0.75 + Math.random() * 0.4);
@@ -4974,6 +5043,16 @@ export class AC130Simulator {
       bolt2.rotation.z = -0.35;
       bolt2.position.set(0.25, -0.35, 0);
       emblem.add(bolt2);
+    } else if (type === 'infiniteAmmo') {
+      // Glowing infinity-loop (∞) emblem for Temporary Infinite Ammo
+      const leftLoop = new THREE.Mesh(this.assets.geo.torusThin, emblemMat);
+      leftLoop.scale.setScalar(1.25);
+      leftLoop.position.x = -0.78;
+      emblem.add(leftLoop);
+      const rightLoop = new THREE.Mesh(this.assets.geo.torusThin, emblemMat);
+      rightLoop.scale.setScalar(1.25);
+      rightLoop.position.x = 0.78;
+      emblem.add(rightLoop);
     } else if (type === 'swarm') {
       // Cluster of 3 fanned-out mini-missiles silhouette
       for (const ang of [-0.55, 0, 0.55]) {
@@ -5055,18 +5134,20 @@ export class AC130Simulator {
   _spawnArcadePowerup(forceType = null) {
     if (!this.arcade.enabled) return null;
 
-    // Weighted random selection across 4 power-ups: Deadeye, Overdrive, Nuke, Missile Swarm
+    // Weighted random selection across 5 power-ups: Deadeye, Overdrive, Infinite Ammo, Swarm (+5), Nuke
     let type = forceType;
     if (!type) {
-      const nukeWeight = this.arcade.nukes >= this.arcade.maxNukes ? 0.10 : (this.arcade.nukes === 0 ? 0.28 : 0.22);
-      const swarmWeight = this.arcade.swarms >= this.arcade.maxSwarms ? 0.10 : (this.arcade.swarms === 0 ? 0.30 : 0.24);
-      const spreadWeight = 0.26;
-      const overWeight = 0.24;
-      const total = nukeWeight + swarmWeight + spreadWeight + overWeight;
+      const nukeWeight = this.arcade.nukes >= this.arcade.maxNukes ? 0.08 : (this.arcade.nukes === 0 ? 0.22 : 0.18);
+      const swarmWeight = this.arcade.swarms >= this.arcade.maxSwarms ? 0.08 : (this.arcade.swarms === 0 ? 0.26 : 0.20);
+      const infWeight = 0.18;
+      const spreadWeight = 0.20;
+      const overWeight = 0.18;
+      const total = nukeWeight + swarmWeight + infWeight + spreadWeight + overWeight;
       const roll = Math.random() * total;
       if (roll < nukeWeight) type = 'nuke';
       else if (roll < nukeWeight + swarmWeight) type = 'swarm';
-      else if (roll < nukeWeight + swarmWeight + spreadWeight) type = 'zeroSpread';
+      else if (roll < nukeWeight + swarmWeight + infWeight) type = 'infiniteAmmo';
+      else if (roll < nukeWeight + swarmWeight + infWeight + spreadWeight) type = 'zeroSpread';
       else type = 'noCooldown';
     }
 
@@ -5101,7 +5182,8 @@ export class AC130Simulator {
     const meta =
       type === 'zeroSpread' ? { label: '◎ 0° SPREAD', color: '#67e8f9' } :
       type === 'noCooldown' ? { label: '⚡ OVERDRIVE', color: '#fde047' } :
-      type === 'swarm' ? { label: '✦ +1 SWARM', color: '#c084fc' } :
+      type === 'infiniteAmmo' ? { label: '∞ INF AMMO', color: '#4ade80' } :
+      type === 'swarm' ? { label: '✦ +5 SWARM', color: '#c084fc' } :
       { label: '☢ +1 NUKE', color: '#fb923c' };
 
     const pu = {
@@ -5156,9 +5238,11 @@ export class AC130Simulator {
     });
 
     const granted = this.arcade.grantPowerup(pu.type, pu.pos);
-    if (pu.type === 'noCooldown' || pu.type === 'zeroSpread') {
-      // Deadeye & Overdrive both immediately clear active reload waits and 25mm barrel heat!
-      for (let i = 0; i < this.weaponCooldowns.length; i++) this.weaponCooldowns[i] = 0;
+    if (pu.type === 'noCooldown' || pu.type === 'zeroSpread' || pu.type === 'infiniteAmmo') {
+      // Deadeye, Overdrive & Infinite Ammo immediately clear active barrel heat (and reload waits for Deadeye/Overdrive)
+      if (pu.type !== 'infiniteAmmo') {
+        for (let i = 0; i < this.weaponCooldowns.length; i++) this.weaponCooldowns[i] = 0;
+      }
       this.gatlingOverheated = false;
       this.gatlingHeat = 0;
     }
@@ -5430,7 +5514,7 @@ export class AC130Simulator {
   }
 
   _launchSwarmCarrier(origin, aimDir, aimTargetSnap) {
-    const wpn = WEAPONS[4];
+    const wpn = WEAPONS[3];
     const mesh = this._createSwarmMissileMesh(true);
     mesh.position.copy(origin);
     mesh.lookAt(origin.clone().add(aimDir));
@@ -5680,23 +5764,30 @@ export class AC130Simulator {
     if (this.weaponCooldowns[this.weaponIdx] > 0) return;
 
     const overdrive = this.arcade.hasNoCooldown();
-    if (this.weaponIdx === 2 && this.gatlingOverheated && !overdrive) return;
+    const infAmmo = this.arcade.hasInfiniteAmmo();
+    if (this.weaponIdx === 2 && this.gatlingOverheated && !overdrive && !infAmmo) return;
 
-    if (wpn.isNuke) {
-      if (!this.arcade.hasNuke()) {
-        this._selectWeapon(0, true);
-        return;
-      }
-      this.arcade.consumeNuke();
-    } else if (wpn.isSwarm) {
+    if (wpn.isSwarm) {
       if (!this.arcade.hasSwarm()) {
         this._selectWeapon(0, true);
         return;
       }
       this.arcade.consumeSwarm();
+    } else if (wpn.isNuke) {
+      if (!this.arcade.hasNuke()) {
+        this._selectWeapon(0, true);
+        return;
+      }
+      this.arcade.consumeNuke();
     }
 
-    this.weaponCooldowns[this.weaponIdx] = overdrive ? wpn.overdriveCooldown : wpn.cooldown;
+    let cdDur = wpn.cooldown;
+    if (overdrive) {
+      cdDur = wpn.overdriveCooldown;
+    } else if (infAmmo && (wpn.isSwarm || wpn.isNuke)) {
+      cdDur = wpn.infAmmoCooldown || wpn.overdriveCooldown || 0.75;
+    }
+    this.weaponCooldowns[this.weaponIdx] = cdDur;
     this.stats.roundsFired++;
     this.shakeAmp = Math.max(this.shakeAmp, wpn.shake * (wpn.isNuke ? 0.35 : 0.42));
     this.audio.playFire(wpn.id);
@@ -5706,8 +5797,9 @@ export class AC130Simulator {
 
     if (wpn.isSwarm) {
       this._launchSwarmCarrier(origin, aimDir, this.aimTarget);
-      this._addRadio('SPECTRE 1-1', `Swarm pod away — 10 micro-missiles tracking! (${this.arcade.swarms}/${this.arcade.maxSwarms} remaining).`);
-      if (this.arcade.swarms <= 0) {
+      const remLabel = infAmmo ? '∞' : `${this.arcade.swarms}/${this.arcade.maxSwarms}`;
+      this._addRadio('SPECTRE 1-1', `Swarm pod away — 10 micro-missiles tracking! (${remLabel} remaining).`);
+      if (!this.arcade.hasSwarm()) {
         this._selectWeapon(0, true);
       }
       return;
@@ -5739,8 +5831,9 @@ export class AC130Simulator {
     });
 
     if (wpn.isNuke) {
-      this._addRadio('SPECTRE 1-1', `B61 away! Impact imminent (${this.arcade.nukes}/${this.arcade.maxNukes} remaining).`);
-      if (this.arcade.nukes <= 0) {
+      const remLabel = infAmmo ? '∞' : `${this.arcade.nukes}/${this.arcade.maxNukes}`;
+      this._addRadio('SPECTRE 1-1', `B61 away! Impact imminent (${remLabel} remaining).`);
+      if (!this.arcade.hasNuke()) {
         this._selectWeapon(0, true);
       }
     }
@@ -6422,26 +6515,37 @@ export class AC130Simulator {
   _updateMissionHUD() {
     const phaseEl = document.getElementById('hud-phase');
     const detailEl = document.getElementById('hud-obj-detail');
+    if (this.sandboxMode) {
+      if (phaseEl) phaseEl.textContent = 'SANDBOX MODE — UNLIMITED FREE FIRE';
+      if (detailEl) detailEl.textContent = 'Toggle power-ups on the right panel • Infinite ammo & endless waves';
+      return;
+    }
     if (this.endlessMode) {
-      phaseEl.textContent = 'ENDLESS OVERWATCH — FREE FIRE ZONE';
-      detailEl.textContent = 'Eliminate incoming hostile squads and technical convoys';
+      if (phaseEl) phaseEl.textContent = 'ENDLESS OVERWATCH — FREE FIRE ZONE';
+      if (detailEl) detailEl.textContent = 'Eliminate incoming hostile squads and technical convoys';
       return;
     }
     if (this.phase === 1) {
-      phaseEl.textContent = 'PHASE 1/3 — ADVANCE TO CROSSROADS';
-      detailEl.textContent = 'Escort Alpha Team (blinking IR strobes) to Objective Alpha';
+      if (phaseEl) phaseEl.textContent = 'PHASE 1/3 — ADVANCE TO CROSSROADS';
+      if (detailEl) detailEl.textContent = 'Escort Alpha Team (blinking IR strobes) to Objective Alpha';
     } else if (this.phase === 2) {
-      phaseEl.textContent = 'PHASE 2/3 — SECURE COMPOUND BRAVO';
-      detailEl.textContent = 'Clear hostiles & vehicles blocking Alpha Team’s advance';
+      if (phaseEl) phaseEl.textContent = 'PHASE 2/3 — SECURE COMPOUND BRAVO';
+      if (detailEl) detailEl.textContent = 'Clear hostiles & vehicles blocking Alpha Team’s advance';
     } else {
-      phaseEl.textContent = 'PHASE 3/3 — EXTRACTION LZ';
-      detailEl.textContent = 'Defend Alpha Team until Dustoff 2-1 completes pickup';
+      if (phaseEl) phaseEl.textContent = 'PHASE 3/3 — EXTRACTION LZ';
+      if (detailEl) detailEl.textContent = 'Defend Alpha Team until Dustoff 2-1 completes pickup';
     }
   }
 
   _updateSquadHUD() {
+    const el = document.getElementById('hud-squad-count');
+    if (!el) return;
+    if (this.sandboxMode) {
+      el.textContent = 'SANDBOX';
+      return;
+    }
     const ok = this.friendlies.filter((f) => f.alive).length;
-    document.getElementById('hud-squad-count').textContent = `${ok}/4 OK`;
+    el.textContent = `${ok}/4 OK`;
   }
 
   _updateStatsHUD() {
@@ -6450,7 +6554,6 @@ export class AC130Simulator {
   }
 
   _updateHUD() {
-    const wpn = WEAPONS[this.weaponIdx];
     document.getElementById('hud-polarity').textContent = this.isBlackHot ? 'FLIR: BHOT' : 'FLIR: WHOT';
     document.getElementById('hud-zoom').textContent = `FOV ${Math.round(this.currentFov)}°`;
 
@@ -6461,27 +6564,67 @@ export class AC130Simulator {
 
     const asl = Math.round(activeMap.baseAltM + this.camera.position.y);
     const slant = Math.round(this.camera.position.distanceTo(this.aimTarget));
-    document.getElementById('hud-alt').textContent = `ALT ${asl}m ASL`;
+    document.getElementById('hud-alt').textContent = `ALT ${asl}m`;
     document.getElementById('hud-slant').textContent = `RNG ${slant}m`;
 
-    const statusLine = document.getElementById('weapon-status-line');
-    const cd = this.weaponCooldowns[this.weaponIdx];
-    const modTags = [];
-    if (this.arcade.hasZeroSpread()) modTags.push(`DEADEYE ${Math.ceil(this.arcade.zeroSpreadTimer)}s`);
-    const effOverdrive = Math.max(this.arcade.noCooldownTimer, this.arcade.zeroSpreadTimer);
-    if (this.arcade.hasNoCooldown()) modTags.push(`OVERDRIVE ${Math.ceil(effOverdrive)}s`);
-    const modSuffix = modTags.length > 0 ? `  [ ${modTags.join(' • ')} ]` : '';
+    const overdrive = this.arcade.hasNoCooldown();
+    const infAmmo = this.arcade.hasInfiniteAmmo();
 
-    if (this.weaponIdx === 3) {
-      statusLine.textContent = `${wpn.name} — ${this.arcade.nukes}/${this.arcade.maxNukes} ARMED${cd > 0.15 ? ` (${cd.toFixed(1)}s)` : ''}${modSuffix}`;
-    } else if (this.weaponIdx === 4) {
-      statusLine.textContent = `${wpn.name} — ${this.arcade.swarms}/${this.arcade.maxSwarms} ARMED${cd > 0.15 ? ` (${cd.toFixed(1)}s)` : ''}${modSuffix}`;
-    } else if (this.weaponIdx === 2 && this.gatlingOverheated && !this.arcade.hasNoCooldown()) {
-      statusLine.textContent = `${wpn.name} — OVERHEATED (${Math.round(this.gatlingHeat * 100)}%)${modSuffix}`;
-    } else if (cd > 0.15 && !this.arcade.hasNoCooldown()) {
-      statusLine.textContent = `${wpn.name} — RELOADING ${cd.toFixed(1)}s${modSuffix}`;
-    } else {
-      statusLine.textContent = `${wpn.name} — READY${modSuffix}`;
+    for (let i = 0; i < WEAPONS.length; i++) {
+      const w = WEAPONS[i];
+      const metaEl = document.getElementById(`wpn-meta-${i}`);
+      const barEl = document.getElementById(`wpn-bar-${i}`);
+      const cd = this.weaponCooldowns[i];
+
+      if (i === 2) {
+        // 25mm Gatling: barrel heat gauge
+        if (metaEl) {
+          if (overdrive || infAmmo) metaEl.textContent = 'OVERDRIVE • COOL';
+          else if (this.gatlingOverheated) metaEl.textContent = `OVERHEAT ${Math.round(this.gatlingHeat * 100)}%`;
+          else if (this.gatlingHeat > 0.08) metaEl.textContent = `HEAT ${Math.round(this.gatlingHeat * 100)}%`;
+          else metaEl.textContent = 'READY • COOL';
+        }
+        if (barEl) {
+          const heatPct = (overdrive || infAmmo) ? 100 : Math.round((1 - this.gatlingHeat) * 100);
+          barEl.style.width = `${heatPct}%`;
+          barEl.style.background = this.gatlingOverheated ? '#ff6b6b' : (this.gatlingHeat > 0.7 ? '#ffd166' : '#6ee7b7');
+        }
+      } else if (i === 3) {
+        // Slot 4: AGM-176 Missile Swarm
+        const maxCd = overdrive ? w.overdriveCooldown : (infAmmo ? (w.infAmmoCooldown || 0.65) : w.cooldown);
+        const stockStr = infAmmo ? '∞ AMMO' : `${this.arcade.swarms} / ${this.arcade.maxSwarms}`;
+        if (metaEl) {
+          metaEl.textContent = cd > 0.08 ? `${stockStr} • ${cd.toFixed(1)}s` : (this.arcade.hasSwarm() ? `${stockStr} • ARMED` : stockStr);
+        }
+        if (barEl) {
+          const pct = !this.arcade.hasSwarm() ? 0 : (cd > 0 ? Math.max(0, 1 - cd / maxCd) * 100 : 100);
+          barEl.style.width = `${Math.round(pct)}%`;
+        }
+      } else if (i === 4) {
+        // Slot 5: B61 Tactical Nuke
+        const maxCd = overdrive ? w.overdriveCooldown : (infAmmo ? (w.infAmmoCooldown || 1.15) : w.cooldown);
+        const stockStr = infAmmo ? '∞ AMMO' : `${this.arcade.nukes} / ${this.arcade.maxNukes}`;
+        if (metaEl) {
+          metaEl.textContent = cd > 0.08 ? `${stockStr} • ${cd.toFixed(1)}s` : (this.arcade.hasNuke() ? `${stockStr} • ARMED` : stockStr);
+        }
+        if (barEl) {
+          const pct = !this.arcade.hasNuke() ? 0 : (cd > 0 ? Math.max(0, 1 - cd / maxCd) * 100 : 100);
+          barEl.style.width = `${Math.round(pct)}%`;
+        }
+      } else {
+        // 105mm / 40mm
+        const maxCd = overdrive ? w.overdriveCooldown : w.cooldown;
+        if (metaEl) {
+          if (cd > 0.12 && !overdrive) metaEl.textContent = `RELOAD ${cd.toFixed(1)}s`;
+          else if (overdrive) metaEl.textContent = 'RAPID READY';
+          else metaEl.textContent = 'READY';
+        }
+        if (barEl) {
+          const pct = cd > 0 ? Math.max(0, 1 - cd / maxCd) * 100 : 100;
+          barEl.style.width = `${Math.round(pct)}%`;
+          barEl.style.background = cd > 0.12 && !overdrive ? '#ffd166' : '#6ee7b7';
+        }
+      }
     }
 
     this._drawCompass();
@@ -6602,7 +6745,50 @@ export class AC130Simulator {
       ctx.arc(cx, cy, 4, 0, Math.PI * 2);
       ctx.stroke();
     } else if (this.weaponIdx === 3) {
-      // B61 Tactical Nuke reticle: wide dashed blast zone + radiation hazard ticks
+      // Slot 4: AGM-176 Missile Swarm multi-target lock-on reticle!
+      ctx.save();
+      const sCol = this.isBlackHot ? 'rgba(88,28,135,0.92)' : 'rgba(192,132,252,0.95)';
+      ctx.strokeStyle = sCol;
+      ctx.fillStyle = sCol;
+      ctx.lineWidth = 1.8;
+
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.moveTo(cx - 88, cy); ctx.lineTo(cx - 20, cy);
+      ctx.moveTo(cx + 20, cy); ctx.lineTo(cx + 88, cy);
+      ctx.moveTo(cx, cy - 82); ctx.lineTo(cx, cy - 20);
+      ctx.moveTo(cx, cy + 20); ctx.lineTo(cx, cy + 82);
+      ctx.stroke();
+
+      // Project live multi-target lock brackets over up to 10 hostiles & hostile vehicles!
+      const locks = this._getSwarmLockTargets(this.aimTarget.x, this.aimTarget.z, 10, 180);
+      for (let li = 0; li < locks.length; li++) {
+        const ref = locks[li].ref;
+        const lp = new THREE.Vector3(ref.pos.x, ref.pos.y + 1.6, ref.pos.z).project(this.camera);
+        if (lp.z >= 1) continue;
+        const lx = (lp.x * 0.5 + 0.5) * w;
+        const ly = (-lp.y * 0.5 + 0.5) * h;
+        const box = locks[li].kind === 'vehicle' ? 14 : 9;
+        ctx.strokeStyle = sCol;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(lx - box, ly - box, box * 2, box * 2);
+        ctx.font = 'bold 9px "Share Tech Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`L${String(li + 1).padStart(2, '0')}`, lx, ly - box - 3);
+      }
+
+      const swarmStock = this.arcade.hasInfiniteAmmo() ? '∞' : `${this.arcade.swarms}/${this.arcade.maxSwarms}`;
+      ctx.font = 'bold 11px "Share Tech Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`✦ SWARM POD [${swarmStock}] • ${locks.length} LOCKS`, cx, cy + 82);
+      ctx.restore();
+    } else if (this.weaponIdx === 4) {
+      // Slot 5: B61 Tactical Nuke reticle: wide dashed blast zone + radiation hazard ticks
       ctx.save();
       ctx.strokeStyle = this.isBlackHot ? 'rgba(154,52,18,0.92)' : 'rgba(251,146,60,0.95)';
       ctx.fillStyle = ctx.strokeStyle;
@@ -6636,52 +6822,10 @@ export class AC130Simulator {
       ctx.moveTo(cx, cy + 28); ctx.lineTo(cx, cy + 110);
       ctx.stroke();
 
+      const nukeStock = this.arcade.hasInfiniteAmmo() ? '∞' : `${this.arcade.nukes}/${this.arcade.maxNukes}`;
       ctx.font = 'bold 11px "Share Tech Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(`☢ B61 ARMED [${this.arcade.nukes}/${this.arcade.maxNukes}]`, cx, cy + 104);
-      ctx.restore();
-    } else if (this.weaponIdx === 4) {
-      // AGM-176 Missile Swarm multi-target lock-on reticle!
-      ctx.save();
-      const sCol = this.isBlackHot ? 'rgba(88,28,135,0.92)' : 'rgba(192,132,252,0.95)';
-      ctx.strokeStyle = sCol;
-      ctx.fillStyle = sCol;
-      ctx.lineWidth = 1.8;
-
-      // Outer tracking ring + corner arcs
-      ctx.setLineDash([8, 6]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, 62, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      ctx.beginPath();
-      ctx.moveTo(cx - 88, cy); ctx.lineTo(cx - 20, cy);
-      ctx.moveTo(cx + 20, cy); ctx.lineTo(cx + 88, cy);
-      ctx.moveTo(cx, cy - 82); ctx.lineTo(cx, cy - 20);
-      ctx.moveTo(cx, cy + 20); ctx.lineTo(cx, cy + 82);
-      ctx.stroke();
-
-      // Project live multi-target lock brackets over up to 10 hostiles & hostile vehicles!
-      const locks = this._getSwarmLockTargets(this.aimTarget.x, this.aimTarget.z, 10, 180);
-      for (let li = 0; li < locks.length; li++) {
-        const ref = locks[li].ref;
-        const lp = new THREE.Vector3(ref.pos.x, ref.pos.y + 1.6, ref.pos.z).project(this.camera);
-        if (lp.z >= 1) continue;
-        const lx = (lp.x * 0.5 + 0.5) * w;
-        const ly = (-lp.y * 0.5 + 0.5) * h;
-        const box = locks[li].kind === 'vehicle' ? 14 : 9;
-        ctx.strokeStyle = sCol;
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(lx - box, ly - box, box * 2, box * 2);
-        ctx.font = 'bold 9px "Share Tech Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`L${String(li + 1).padStart(2, '0')}`, lx, ly - box - 3);
-      }
-
-      ctx.font = 'bold 11px "Share Tech Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(`✦ SWARM POD [${this.arcade.swarms}/${this.arcade.maxSwarms}] • ${locks.length} LOCKS`, cx, cy + 82);
+      ctx.fillText(`☢ B61 ARMED [${nukeStock}]`, cx, cy + 104);
       ctx.restore();
     } else {
       ctx.beginPath();
@@ -6716,7 +6860,8 @@ export class AC130Simulator {
       ctx.stroke();
       ctx.font = 'bold 10px "Share Tech Mono", monospace';
       ctx.textAlign = 'left';
-      ctx.fillText(`◎ 0° LOCK ${this.arcade.zeroSpreadTimer.toFixed(1)}s`, cx + 66, cy - 12);
+      const tStr = this.arcade.zeroSpreadTimer > 0 ? `${this.arcade.zeroSpreadTimer.toFixed(1)}s` : '∞';
+      ctx.fillText(`◎ 0° LOCK ${tStr}`, cx + 66, cy - 14);
       ctx.restore();
     }
     if (this.arcade.hasNoCooldown()) {
@@ -6733,7 +6878,18 @@ export class AC130Simulator {
       ctx.font = 'bold 10px "Share Tech Mono", monospace';
       ctx.textAlign = 'left';
       const effOver = Math.max(this.arcade.noCooldownTimer, this.arcade.zeroSpreadTimer);
-      ctx.fillText(`⚡ OVERDRIVE ${effOver.toFixed(1)}s`, cx + 66, cy + 4);
+      const tStr = effOver > 0 ? `${effOver.toFixed(1)}s` : '∞';
+      ctx.fillText(`⚡ OVERDRIVE ${tStr}`, cx + 66, cy + 2);
+      ctx.restore();
+    }
+    if (this.arcade.hasInfiniteAmmo()) {
+      ctx.save();
+      ctx.strokeStyle = this.isBlackHot ? 'rgba(21,128,61,0.92)' : 'rgba(74,222,128,0.95)';
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.font = 'bold 10px "Share Tech Mono", monospace';
+      ctx.textAlign = 'left';
+      const tStr = this.arcade.infiniteAmmoTimer > 0 ? `${this.arcade.infiniteAmmoTimer.toFixed(1)}s` : '∞';
+      ctx.fillText(`∞ INF AMMO ${tStr}`, cx + 66, cy + 18);
       ctx.restore();
     }
 
@@ -7019,23 +7175,464 @@ export class AC130Simulator {
     } catch (err) {}
   }
 
+  _hideAllModals() {
+    const ids = [
+      'modal-main-menu',
+      'modal-mode-select',
+      'modal-level-select',
+      'modal-settings',
+      'modal-pause',
+      'modal-gameover',
+      'modal-leaderboard',
+      'inspector-hud'
+    ];
+    for (let i = 0; i < ids.length; i++) {
+      document.getElementById(ids[i])?.classList.add('hidden-ui');
+    }
+  }
+
+  _syncMainMenuAuthUI() {
+    if (typeof document === 'undefined') return;
+    const signedIn = this.leaderboard.isSignedIn();
+    document.getElementById('menu-google-signed-out')?.classList.toggle('hidden-ui', signedIn);
+    document.getElementById('menu-google-signed-in')?.classList.toggle('hidden-ui', !signedIn);
+
+    if (signedIn && this.leaderboard.user) {
+      const nameEl = document.getElementById('menu-user-name');
+      const avEl = document.getElementById('menu-user-avatar');
+      if (nameEl) nameEl.textContent = this.leaderboard.user.name;
+      if (avEl) {
+        if (this.leaderboard.user.picture) {
+          avEl.src = this.leaderboard.user.picture;
+          avEl.classList.remove('hidden-ui');
+        } else {
+          avEl.classList.add('hidden-ui');
+        }
+      }
+    } else {
+      const slot = document.getElementById('menu-google-btn-slot');
+      if (slot && this.leaderboard.isGoogleAuthConfigured() && slot.children.length === 0) {
+        this.leaderboard.renderGoogleSignInButton(slot, () => {
+          this._syncMainMenuAuthUI();
+          this._renderLeaderboardModal();
+        });
+      }
+    }
+  }
+
+  _openMainMenu() {
+    this._cleanupCutscene();
+    this.victoryLeaderboardOpen = false;
+    this.isFiring = false;
+    this.sandboxMode = false;
+    this.endlessMode = false;
+    this.arcade.setSandboxMode(false);
+    this._exitPointerLock();
+    this._clearReticle();
+    this.state = 'MAIN_MENU';
+
+    this._hideAllModals();
+    document.getElementById('hud')?.classList.add('hidden-ui');
+    document.getElementById('touch-controls')?.classList.add('hidden-ui');
+    document.getElementById('danger-banner')?.classList.add('hidden-ui');
+    document.getElementById('sandbox-panel')?.classList.add('hidden-ui');
+    document.getElementById('modal-main-menu')?.classList.remove('hidden-ui');
+    this._syncMainMenuAuthUI();
+  }
+
+  _openModeSelect() {
+    this.audio.init();
+    this.audio.playRelayClick();
+    this.state = 'MODE_SELECT';
+    this._hideAllModals();
+    document.getElementById('modal-mode-select')?.classList.remove('hidden-ui');
+  }
+
+  _openLevelSelect(mode = this.selectedMode) {
+    this.audio.init();
+    this.audio.playRelayClick();
+    this.selectedMode = mode;
+    this.state = 'LEVEL_SELECT';
+    this._hideAllModals();
+
+    const stepEl = document.getElementById('level-select-step');
+    const badgeEl = document.getElementById('level-mode-badge');
+    const hintEl = document.getElementById('level-unlock-hint');
+    if (stepEl) {
+      stepEl.textContent = mode === 'SANDBOX' ? 'SANDBOX // SELECT OPERATION' : 'NEW GAME // STEP 2 OF 2';
+    }
+    if (badgeEl) {
+      badgeEl.textContent = mode === 'SANDBOX' ? 'SANDBOX (ENDLESS + ∞)' : mode;
+      badgeEl.className = mode === 'ARCADE'
+        ? 'px-2.5 py-1 rounded text-[11px] font-bold tracking-widest bg-amber-500/20 border border-amber-400/50 text-amber-200'
+        : (mode === 'SANDBOX'
+          ? 'px-2.5 py-1 rounded text-[11px] font-bold tracking-widest bg-cyan-500/20 border border-cyan-400/50 text-cyan-200'
+          : 'px-2.5 py-1 rounded text-[11px] font-bold tracking-widest bg-emerald-500/20 border border-emerald-400/40 text-emerald-200');
+    }
+    if (hintEl) {
+      hintEl.textContent = mode === 'SANDBOX'
+        ? 'All operations unlocked in Sandbox'
+        : `Unlocked ${this.unlockedLevelIdx + 1}/${CUSTOM_LEVELS.length} — beat each operation to unlock the next`;
+    }
+
+    this._renderLevelSelectGrid();
+    document.getElementById('modal-level-select')?.classList.remove('hidden-ui');
+  }
+
+  _renderLevelSelectGrid() {
+    const grid = document.getElementById('level-select-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+
+    const isSandbox = this.selectedMode === 'SANDBOX';
+    for (let i = 0; i < CUSTOM_LEVELS.length; i++) {
+      const lvl = CUSTOM_LEVELS[i];
+      const unlocked = isSandbox || i <= this.unlockedLevelIdx;
+      const btn = document.createElement('button');
+      btn.className = 'level-card';
+      btn.disabled = !unlocked;
+      btn.dataset.levelIdx = String(i);
+
+      const diffColor =
+        lvl.difficultyTag === 'EXTREME' ? 'text-red-300 border-red-400/40 bg-red-500/10' :
+        lvl.difficultyTag === 'HARD' ? 'text-amber-300 border-amber-400/40 bg-amber-500/10' :
+        lvl.difficultyTag === 'ELEVATED' ? 'text-cyan-200 border-cyan-400/40 bg-cyan-500/10' :
+        'text-emerald-200 border-emerald-400/40 bg-emerald-500/10';
+
+      btn.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[10px] tracking-[0.2em] opacity-70">OP 0${i + 1}</span>
+          <span class="px-1.5 py-0.5 rounded border text-[10px] font-bold tracking-wider ${unlocked ? diffColor : 'text-white/50 border-white/20'}">
+            ${unlocked ? lvl.difficultyTag : 'LOCKED'}
+          </span>
+        </div>
+        <div class="text-base font-bold tracking-wider mt-1 ${unlocked ? 'text-white' : 'text-white/55'}">${lvl.name}</div>
+        <div class="text-[11px] opacity-75 font-sans mt-1 leading-snug">
+          ${unlocked ? lvl.subtitle : `Complete ${CUSTOM_LEVELS[i - 1].name} to unlock`}
+        </div>
+      `;
+
+      if (unlocked) {
+        btn.addEventListener('click', () => {
+          this._deployLevel(i, this.selectedMode);
+        });
+      }
+      grid.appendChild(btn);
+    }
+  }
+
+  _openSettings() {
+    this.audio.init();
+    this.audio.playRelayClick();
+    if (this.state !== 'SETTINGS') {
+      this.prevStateBeforeSettings = this.state;
+    }
+    this.state = 'SETTINGS';
+    this._hideAllModals();
+    this._syncSettingsUI();
+    document.getElementById('modal-settings')?.classList.remove('hidden-ui');
+  }
+
+  _closeSettings() {
+    document.getElementById('modal-settings')?.classList.add('hidden-ui');
+    if (this.prevStateBeforeSettings === 'PAUSED') {
+      this.state = 'PAUSED';
+      document.getElementById('modal-pause')?.classList.remove('hidden-ui');
+    } else {
+      this._openMainMenu();
+    }
+  }
+
+  _syncSettingsUI() {
+    const btnAudio = document.getElementById('btn-set-audio');
+    if (btnAudio) btnAudio.textContent = this.audio.muted ? 'AUDIO: OFF' : 'AUDIO: ON';
+    const hudAudio = document.getElementById('hud-audio-status');
+    if (hudAudio) hudAudio.textContent = this.audio.muted ? 'AUDIO OFF' : 'AUDIO ON';
+    const btnPol = document.getElementById('btn-set-polarity');
+    if (btnPol) btnPol.textContent = this.isBlackHot ? 'BHOT (BLACK-HOT)' : 'WHOT (WHITE-HOT)';
+    const csInput = document.getElementById('set-callsign-input');
+    if (csInput) csInput.value = this.leaderboard.callsign;
+    const ulEl = document.getElementById('set-unlock-status');
+    if (ulEl) ulEl.textContent = `${this.unlockedLevelIdx + 1} / ${CUSTOM_LEVELS.length} Operations Unlocked`;
+  }
+
+  /* -------------------------------------------------------------------
+     DEPLOYMENT & 3D AC-130 CLOUD-DESCENT INSERTION CUTSCENE
+     ------------------------------------------------------------------- */
+  _deployLevel(levelIdx, mode = this.selectedMode) {
+    const lvl = CUSTOM_LEVELS[levelIdx] || CUSTOM_LEVELS[0];
+    this.currentLevelIdx = levelIdx;
+    this.selectedMode = mode;
+    setActiveMap(lvl);
+    this._deployCurrentMapWithCutscene(mode);
+  }
+
+  _deployCurrentMapWithCutscene(mode = this.selectedMode, skipFadeIn = false) {
+    this.audio.init();
+    this.audio.playRelayClick();
+    this.victoryLeaderboardOpen = false;
+    this.isFiring = false;
+    this._exitPointerLock();
+    this._clearReticle();
+
+    const fadeEl = document.getElementById('cutscene-fade');
+    const runSetupAndCutscene = () => {
+      this._hideAllModals();
+      document.getElementById('hud')?.classList.add('hidden-ui');
+      document.getElementById('touch-controls')?.classList.add('hidden-ui');
+      document.getElementById('danger-banner')?.classList.add('hidden-ui');
+
+      this._buildActiveWorld();
+      this._resetMissionEntities();
+
+      if (mode === 'SANDBOX') {
+        this.sandboxMode = true;
+        this.endlessMode = true;
+        this.arcade.setSandboxMode(true);
+        // Remove Alpha extraction progression pressure in Sandbox so player has open endless free-fire
+        for (let i = 0; i < this.friendlies.length; i++) {
+          this.entityGroup.remove(this.friendlies[i].model.root);
+        }
+        this.friendlies = [];
+        this.spawnTimer = 1.2;
+        this.vehicleTimer = 4.5;
+        this.powerupTimer = 3.0;
+        const bar = document.getElementById('hud-progress-bar');
+        if (bar) bar.style.width = '100%';
+      } else {
+        this.sandboxMode = false;
+        this.endlessMode = false;
+        this.arcade.setSandboxMode(false);
+        this.arcade.setEnabled(mode === 'ARCADE');
+      }
+
+      document.getElementById('sandbox-panel')?.classList.toggle('hidden-ui', !this.sandboxMode);
+      this._updateMissionHUD();
+      this._updateSquadHUD();
+      this._syncSandboxButtons();
+
+      this._startInsertionCutscene();
+      if (fadeEl) {
+        setTimeout(() => fadeEl.classList.remove('blackout'), 90);
+      }
+    };
+
+    if (fadeEl && !skipFadeIn) {
+      fadeEl.classList.add('blackout');
+      setTimeout(runSetupAndCutscene, 420);
+    } else {
+      runSetupAndCutscene();
+    }
+  }
+
+  _startInsertionCutscene() {
+    this._cleanupCutscene();
+    this.state = 'CUTSCENE';
+
+    const g = new THREE.Group();
+    this.scene.add(g);
+    this.cutsceneGroup = g;
+
+    const ac130 = this.assets.createAC130Model();
+    g.add(ac130.root);
+
+    // Compute target operational orbit point where targeting camera starts
+    const orbX = this.orbitCenter.x + Math.cos(this.orbitAngle) * this.orbitRadius;
+    const orbZ = this.orbitCenter.z + Math.sin(this.orbitAngle) * this.orbitRadius;
+    const baseY = getTerrainHeight(this.orbitCenter.x, this.orbitCenter.z) + this.orbitAltitude;
+    const orbY = Math.max(baseY, getTerrainHeight(orbX, orbZ) + 55);
+
+    // Orbit tangent direction (direction AC-130 flies along circular left-bank orbit)
+    const tangent = new THREE.Vector3(-Math.sin(this.orbitAngle), 0, Math.cos(this.orbitAngle)).normalize();
+    const radialOut = new THREE.Vector3(Math.cos(this.orbitAngle), 0, Math.sin(this.orbitAngle)).normalize();
+
+    const endPos = new THREE.Vector3(orbX, orbY, orbZ);
+    // Start 185m behind along approach & 122m higher (well above the cloud deck!)
+    const startPos = endPos.clone()
+      .addScaledVector(tangent, -185)
+      .addScaledVector(radialOut, 32)
+      .add(new THREE.Vector3(0, 122, 0));
+
+    // Build volumetric 3D FLIR cloud deck between startPos and operational altitude!
+    const cloudY = orbY + 56;
+    const cloudMat = new THREE.SpriteMaterial({
+      map: this.assets.smokeTex,
+      color: 0xd6d6d6,
+      transparent: true,
+      opacity: 0.74,
+      depthWrite: false
+    });
+    const clouds = [];
+    for (let i = 0; i < 56; i++) {
+      const sp = new THREE.Sprite(cloudMat.clone());
+      const frac = i / 56;
+      const along = THREE.MathUtils.lerp(-230, 80, frac) + (Math.random() - 0.5) * 70;
+      const across = (Math.random() - 0.5) * 230;
+      const py = cloudY + (Math.random() - 0.5) * 24;
+      const p = endPos.clone()
+        .addScaledVector(tangent, along)
+        .addScaledVector(radialOut, across);
+      p.y = py;
+      sp.position.copy(p);
+      const sc = 48 + Math.random() * 64;
+      sp.scale.set(sc * 1.45, sc * 0.72, 1);
+      sp.material.opacity = 0.42 + Math.random() * 0.36;
+      g.add(sp);
+      clouds.push({ sprite: sp, baseOpacity: sp.material.opacity, drift: (Math.random() - 0.5) * 3.5 });
+    }
+
+    this.cutscene = {
+      t: 0,
+      duration: 4.35,
+      ac130,
+      clouds,
+      startPos,
+      endPos,
+      tangent,
+      radialOut,
+      aimPoint: this.aimTarget.clone()
+    };
+
+    const csHud = document.getElementById('cutscene-hud');
+    const csTitle = document.getElementById('cutscene-title');
+    const csSub = document.getElementById('cutscene-sub');
+    if (csTitle) csTitle.textContent = `SPECTRE 1-1 // ${activeMap.name}`;
+    if (csSub) csSub.textContent = 'DESCENDING THROUGH CLOUD DECK TO OPERATIONAL ORBIT...';
+    if (csHud) csHud.classList.remove('hidden-ui');
+
+    if (typeof this.audio.playCutsceneDescend === 'function') {
+      this.audio.playCutsceneDescend();
+    }
+    this._updateCutscene(0.001);
+  }
+
+  _updateCutscene(dt) {
+    const cs = this.cutscene;
+    if (!cs) {
+      this._finishCutscene();
+      return;
+    }
+
+    cs.t += dt;
+    const u = Math.min(1, cs.t / cs.duration);
+
+    // Smooth ease-in-out flight curve from above clouds down to operational orbit
+    const flightU = Math.min(1, u / 0.76);
+    const easeFlight = flightU < 0.5
+      ? 2 * flightU * flightU
+      : 1 - Math.pow(-2 * flightU + 2, 2) / 2;
+
+    const acPos = cs.startPos.clone().lerp(cs.endPos, easeFlight);
+    // Gentle curved bank as it settles into orbit
+    acPos.addScaledVector(cs.radialOut, Math.sin(flightU * Math.PI) * 14);
+    cs.ac130.root.position.copy(acPos);
+
+    // Point AC-130 nose along velocity vector with subtle pitch-down & left bank
+    const nextU = Math.min(1, flightU + 0.04);
+    const nextEase = nextU < 0.5 ? 2 * nextU * nextU : 1 - Math.pow(-2 * nextU + 2, 2) / 2;
+    const lookAhead = cs.startPos.clone().lerp(cs.endPos, nextEase);
+    lookAhead.addScaledVector(cs.radialOut, Math.sin(nextU * Math.PI) * 14);
+    if (lookAhead.distanceToSq(acPos) < 0.01) {
+      lookAhead.copy(acPos).addScaledVector(cs.tangent, 25);
+    }
+    cs.ac130.root.lookAt(lookAhead);
+    // Bank left into the targeting pylon turn as altitude levels off
+    cs.ac130.root.rotateZ(-0.18 - 0.16 * easeFlight);
+
+    // Spin all 4 Hercules propellers & pulse wingtip IR strobes
+    for (let i = 0; i < cs.ac130.props.length; i++) {
+      cs.ac130.props[i].rotation.z += dt * 36;
+    }
+    const strobeOn = (this.elapsed % 0.85) < 0.11;
+    for (let i = 0; i < cs.ac130.strobes.length; i++) {
+      cs.ac130.strobes[i].material.opacity = strobeOn ? 0.95 : 0.15;
+    }
+
+    // Drift cloud deck & fade clouds out smoothly during final targeting transition
+    const fadeOutClouds = u > 0.68 ? Math.max(0, 1 - (u - 0.68) / 0.28) : 1;
+    for (let i = 0; i < cs.clouds.length; i++) {
+      const c = cs.clouds[i];
+      c.sprite.position.x += c.drift * dt;
+      c.sprite.material.opacity = c.baseOpacity * fadeOutClouds;
+    }
+
+    // Camera choreography:
+    // Phase 1 (0..0.68): Dramatic exterior wingman chase alongside/above the descending AC-130
+    // Phase 2 (0.68..1.0): Smooth sweep right into the portside FLIR targeting pod looking at aimTarget!
+    const chasePos = acPos.clone()
+      .addScaledVector(cs.tangent, -34)
+      .addScaledVector(cs.radialOut, 24)
+      .add(new THREE.Vector3(0, 12, 0));
+    const chaseLook = acPos.clone().addScaledVector(cs.tangent, 12).add(new THREE.Vector3(0, -4, 0));
+
+    const targetFov = WEAPONS[this.weaponIdx].fov;
+    if (u < 0.68) {
+      this.camera.position.copy(chasePos);
+      this.camera.lookAt(chaseLook);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 54, dt * 4);
+      this.camera.updateProjectionMatrix();
+    } else {
+      const transU = Math.min(1, (u - 0.68) / 0.32);
+      const smooth = transU * transU * (3 - 2 * transU);
+      const finalCam = cs.endPos.clone();
+      const finalLook = new THREE.Vector3(cs.aimPoint.x, cs.aimPoint.y + 1.2, cs.aimPoint.z);
+
+      this.camera.position.lerpVectors(chasePos, finalCam, smooth);
+      const curLook = chaseLook.clone().lerp(finalLook, smooth);
+      this.camera.lookAt(curLook);
+      this.camera.fov = THREE.MathUtils.lerp(54, targetFov, smooth);
+      this.camera.updateProjectionMatrix();
+
+      // Hide AC-130 hull right as camera enters the under-wing FLIR sensor pod
+      cs.ac130.root.visible = smooth < 0.72;
+      const csSub = document.getElementById('cutscene-sub');
+      if (csSub && smooth > 0.25) {
+        csSub.textContent = 'AN/AAQ-26 FLIR TARGETING OPTICS ONLINE — ACQUIRING AO...';
+      }
+    }
+
+    if (u >= 1) {
+      this._finishCutscene();
+    }
+  }
+
+  _cleanupCutscene() {
+    if (this.cutsceneGroup) {
+      this.scene.remove(this.cutsceneGroup);
+      this.cutsceneGroup = null;
+    }
+    this.cutscene = null;
+    document.getElementById('cutscene-hud')?.classList.add('hidden-ui');
+    document.getElementById('cutscene-fade')?.classList.remove('blackout');
+  }
+
+  _finishCutscene() {
+    this._cleanupCutscene();
+    this.currentFov = WEAPONS[this.weaponIdx].fov;
+    this.camera.fov = this.currentFov;
+    this.camera.updateProjectionMatrix();
+    this.calibFlicker = 0.85;
+    this._startMission();
+  }
+
   _startMission() {
     this.audio.init();
     this.state = 'PLAYING';
     this.lastMouseX = null;
     this.lastMouseY = null;
-    document.getElementById('modal-briefing').classList.add('hidden-ui');
-    document.getElementById('modal-pause').classList.add('hidden-ui');
-    document.getElementById('modal-debrief').classList.add('hidden-ui');
-    document.getElementById('modal-realmap').classList.add('hidden-ui');
-    document.getElementById('modal-leaderboard').classList.add('hidden-ui');
-    document.getElementById('inspector-hud').classList.add('hidden-ui');
-    document.getElementById('hud').classList.remove('hidden-ui');
-    document.getElementById('touch-controls').classList.remove('hidden-ui');
+    this._hideAllModals();
+    document.getElementById('hud')?.classList.remove('hidden-ui');
+    document.getElementById('touch-controls')?.classList.remove('hidden-ui');
+    document.getElementById('sandbox-panel')?.classList.toggle('hidden-ui', !this.sandboxMode);
     this._requestPointerLock();
 
-    if (document.getElementById('radio-log').children.length === 0) {
-      this._addRadio('OVERLORD', `Spectre 1-1 on station over ${activeMap.name}. Weapons free on hostiles; protect Alpha's IR strobes.`);
+    const radioLog = document.getElementById('radio-log');
+    if (radioLog && radioLog.children.length === 0) {
+      if (this.sandboxMode) {
+        this._addRadio('OVERLORD', `Sandbox Overwatch live over ${activeMap.name}. Infinite ammo enabled — toggle any power-up at will.`);
+      } else {
+        this._addRadio('OVERLORD', `Spectre 1-1 on station over ${activeMap.name}. Weapons free on hostiles; protect Alpha's IR strobes.`);
+      }
     }
   }
 
@@ -7045,7 +7642,7 @@ export class AC130Simulator {
     this.isFiring = false;
     this._exitPointerLock();
     this._clearReticle();
-    document.getElementById('modal-pause').classList.remove('hidden-ui');
+    document.getElementById('modal-pause')?.classList.remove('hidden-ui');
   }
 
   _resumeMission() {
@@ -7053,8 +7650,23 @@ export class AC130Simulator {
     this.state = 'PLAYING';
     this.lastMouseX = null;
     this.lastMouseY = null;
-    document.getElementById('modal-pause').classList.add('hidden-ui');
+    document.getElementById('modal-pause')?.classList.add('hidden-ui');
     this._requestPointerLock();
+  }
+
+  _syncSandboxButtons() {
+    const map = [
+      ['sb-toggle-infammo', 'infiniteAmmo', '∞ INFINITE AMMO'],
+      ['sb-toggle-spread', 'zeroSpread', '◎ DEADEYE (0°)'],
+      ['sb-toggle-overdrive', 'noCooldown', '⚡ OVERDRIVE']
+    ];
+    for (const [id, key, label] of map) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      const on = !!this.arcade.sandboxToggles[key];
+      btn.classList.toggle('sb-on', on);
+      btn.innerHTML = `<span>${label}</span><span>${on ? 'ON' : 'OFF'}</span>`;
+    }
   }
 
   _formatClock(sec) {
@@ -7090,8 +7702,8 @@ export class AC130Simulator {
   }
 
   _getSubmittableSnapshotForBoard(board = this.lbBoard) {
+    if (this.sandboxMode) return null;
     if (board === 'REGULATION') {
-      // Strictly end-of-regulation scores only (locked at _endMission)
       return this.regulationSnapshot ? { ...this.regulationSnapshot, player: this.leaderboard.getActivePlayerName() } : null;
     }
     if (board === 'ENDLESS' && this.endlessMode) {
@@ -7107,62 +7719,93 @@ export class AC130Simulator {
     this._exitPointerLock();
     this._clearReticle();
 
-    document.getElementById('hud').classList.add('hidden-ui');
-    document.getElementById('touch-controls').classList.add('hidden-ui');
-    document.getElementById('danger-banner').classList.add('hidden-ui');
-
-    document.getElementById('debrief-tag').textContent = victory ? 'MISSION ACCOMPLISHED' : 'MISSION FAILED';
-    document.getElementById('debrief-tag').className = `text-xs tracking-[0.2em] ${victory ? 'text-emerald-300' : 'text-red-400'}`;
-    document.getElementById('debrief-title').textContent = victory ? 'ALPHA TEAM EXTRACTED' : 'OVERWATCH COMPROMISED';
-    document.getElementById('debrief-reason').textContent = reason;
+    document.getElementById('hud')?.classList.add('hidden-ui');
+    document.getElementById('touch-controls')?.classList.add('hidden-ui');
+    document.getElementById('danger-banner')?.classList.add('hidden-ui');
 
     const aliveSquad = this.friendlies.filter((f) => f.alive).length;
     const snap = this._buildRunSnapshot(victory, 'REGULATION');
-    this.regulationSnapshot = snap;
 
-    document.getElementById('stat-kills').textContent = String(this.stats.kills);
-    document.getElementById('stat-veh').textContent = String(this.stats.vehKills);
-    document.getElementById('stat-squad').textContent = `${aliveSquad}/4`;
-    document.getElementById('stat-rounds').textContent = String(this.stats.roundsFired);
-    document.getElementById('stat-score').textContent = snap.score.toLocaleString();
-    document.getElementById('stat-best-streak').textContent = String(snap.bestStreak);
-    document.getElementById('stat-best-launch').textContent = `${snap.bestLaunchM.toFixed(1)}m`;
-
-    // Auto-record end-of-regulation score on the Personal Regulation Leaderboard
-    const saved = this.leaderboard.savePersonalScore(snap);
-    const saveNote = document.getElementById('debrief-save-note');
-    if (saveNote) {
-      saveNote.textContent = `REGULATION SCORE SAVED (#${saved.rank}) • ${snap.mode} • ${this._formatClock(snap.timeSec)} • v${APP_VERSION}`;
+    if (!victory) {
+      // FAIL GAME OVER -> clean Restart or Main Menu screen
+      this.victoryLeaderboardOpen = false;
+      const reasonEl = document.getElementById('gameover-reason');
+      if (reasonEl) reasonEl.textContent = reason;
+      const kEl = document.getElementById('fail-stat-kills');
+      const vEl = document.getElementById('fail-stat-veh');
+      const sEl = document.getElementById('fail-stat-score');
+      if (kEl) kEl.textContent = String(this.stats.kills);
+      if (vEl) vEl.textContent = String(this.stats.vehKills);
+      if (sEl) sEl.textContent = snap.score.toLocaleString();
+      document.getElementById('modal-gameover')?.classList.remove('hidden-ui');
+      return;
     }
 
-    const btnSubmitOnline = document.getElementById('btn-debrief-submit-online');
-    if (btnSubmitOnline) {
-      btnSubmitOnline.classList.toggle('hidden-ui', !this.leaderboard.isOnlineConfigured());
-      btnSubmitOnline.disabled = false;
-      btnSubmitOnline.textContent = this.leaderboard.isSignedIn() ? 'SUBMITTING ONLINE...' : 'SIGN IN WITH GOOGLE TO POST';
+    // VICTORY -> Unlock next custom level, save Regulation score, and show Leaderboard automatically!
+    let unlockedNext = false;
+    if (!this.sandboxMode && this.currentLevelIdx >= 0 && this.currentLevelIdx + 1 < CUSTOM_LEVELS.length) {
+      if (this.currentLevelIdx + 1 > this.unlockedLevelIdx) {
+        this._saveUnlockedLevelIdx(this.currentLevelIdx + 1);
+        unlockedNext = true;
+      }
     }
 
-    // If already signed in with Google, automatically post the end-of-regulation score to the Online Sheet!
-    if (this.leaderboard.isOnlineConfigured() && this.leaderboard.isSignedIn()) {
-      if (btnSubmitOnline) btnSubmitOnline.disabled = true;
+    this.regulationSnapshot = this.sandboxMode ? null : snap;
+    let savedRank = null;
+    if (!this.sandboxMode) {
+      const saved = this.leaderboard.savePersonalScore(snap);
+      savedRank = saved.rank;
+    }
+
+    this.victoryLeaderboardOpen = true;
+    const vTitle = document.getElementById('lb-victory-title');
+    const vStats = document.getElementById('lb-victory-stats');
+    const vNote = document.getElementById('lb-victory-save-note');
+    const ulBadge = document.getElementById('lb-unlock-badge');
+    const btnNext = document.getElementById('btn-win-next-level');
+
+    if (vTitle) vTitle.textContent = `${activeMap.name} CLEARED — ALPHA EXTRACTED`;
+    if (vStats) {
+      vStats.textContent = `SCORE: ${snap.score.toLocaleString()} • KIA: ${snap.kills} • VEH: ${snap.vehKills} • SQUAD: ${aliveSquad}/4 • TIME: ${this._formatClock(snap.timeSec)}`;
+    }
+    if (ulBadge) {
+      ulBadge.classList.toggle('hidden-ui', !unlockedNext);
+      if (unlockedNext) {
+        ulBadge.textContent = `★ UNLOCKED: ${CUSTOM_LEVELS[this.currentLevelIdx + 1].name}!`;
+      }
+    }
+    if (btnNext) {
+      const hasNext = this.currentLevelIdx >= 0 && this.currentLevelIdx + 1 < CUSTOM_LEVELS.length;
+      btnNext.classList.toggle('hidden-ui', !hasNext);
+      if (hasNext) {
+        btnNext.textContent = `NEXT: ${CUSTOM_LEVELS[this.currentLevelIdx + 1].name} →`;
+      }
+    }
+    if (vNote) {
+      vNote.textContent = savedRank
+        ? `REGULATION SCORE SAVED TO PERSONAL (#${savedRank}) • ${snap.mode} • v${APP_VERSION}`
+        : '';
+    }
+
+    // Auto-post to Online Google Sheet if signed in with Google
+    if (!this.sandboxMode && this.leaderboard.isOnlineConfigured() && this.leaderboard.isSignedIn()) {
+      if (vNote) vNote.textContent = `SAVED PERSONAL (#${savedRank}) • POSTING TO ONLINE LEADERBOARD...`;
       this.leaderboard.submitOnlineScore(snap).then((res) => {
         if (res.ok) {
           this.onlineSubmittedThisRun = true;
-          if (saveNote) {
-            saveNote.textContent = `SAVED PERSONAL (#${saved.rank}) & ONLINE${res.rank ? ` (#${res.rank})` : ''} as ${this.leaderboard.getActivePlayerName()} • v${APP_VERSION}`;
+          if (vNote) {
+            vNote.textContent = `SAVED PERSONAL (#${savedRank}) & ONLINE${res.rank ? ` (#${res.rank})` : ''} AS ${this.leaderboard.getActivePlayerName()} • v${APP_VERSION}`;
           }
-          if (btnSubmitOnline) btnSubmitOnline.textContent = 'POSTED ONLINE ✓';
-        } else {
-          if (btnSubmitOnline) {
-            btnSubmitOnline.disabled = false;
-            btnSubmitOnline.textContent = 'RETRY ONLINE SUBMIT';
-          }
+          this._renderLeaderboardModal();
+        } else if (vNote) {
+          vNote.textContent = `SAVED PERSONAL (#${savedRank}) • ONLINE POST FAILED: ${res.error || 'RETRY BELOW'}`;
         }
       });
     }
 
-    document.getElementById('btn-endless').classList.toggle('hidden-ui', !victory);
-    document.getElementById('modal-debrief').classList.remove('hidden-ui');
+    // Open Leaderboard automatically on every round victory (Online tab if signed in, else Personal)
+    const defaultTab = (this.leaderboard.isOnlineConfigured() && this.leaderboard.isSignedIn()) ? 'online' : 'personal';
+    this._openLeaderboardModal(defaultTab, 'REGULATION');
   }
 
   /* -------------------------------------------------------------------
@@ -7183,7 +7826,12 @@ export class AC130Simulator {
       this._clearReticle();
     } else {
       this.prevStateBeforeLeaderboard = this.state;
+      document.getElementById('modal-main-menu')?.classList.add('hidden-ui');
+      document.getElementById('modal-pause')?.classList.add('hidden-ui');
     }
+
+    document.getElementById('lb-victory-banner')?.classList.toggle('hidden-ui', !this.victoryLeaderboardOpen);
+    document.getElementById('btn-lb-close')?.classList.toggle('hidden-ui', this.victoryLeaderboardOpen);
 
     const badge = document.getElementById('lb-release-badge');
     if (badge) badge.textContent = `RELEASE v${APP_VERSION}`;
@@ -7203,9 +7851,18 @@ export class AC130Simulator {
   }
 
   _closeLeaderboardModal() {
-    document.getElementById('modal-leaderboard').classList.add('hidden-ui');
+    if (this.victoryLeaderboardOpen) {
+      this._openMainMenu();
+      return;
+    }
+    document.getElementById('modal-leaderboard')?.classList.add('hidden-ui');
     if (this.prevStateBeforeLeaderboard === 'PLAYING') {
       this._resumeMission();
+    } else if (this.prevStateBeforeLeaderboard === 'PAUSED') {
+      this.state = 'PAUSED';
+      document.getElementById('modal-pause')?.classList.remove('hidden-ui');
+    } else if (this.prevStateBeforeLeaderboard === 'MAIN_MENU') {
+      document.getElementById('modal-main-menu')?.classList.remove('hidden-ui');
     }
   }
 
@@ -7268,7 +7925,7 @@ export class AC130Simulator {
         `Submitted ${snap.runType} score online${res.rank ? ` (Rank #${res.rank})` : ''} • v${APP_VERSION}!`,
         false
       );
-      const saveNote = document.getElementById('debrief-save-note');
+      const saveNote = document.getElementById('lb-victory-save-note');
       if (saveNote && snap.runType === 'REGULATION') {
         saveNote.textContent = `ONLINE REGULATION SCORE VERIFIED${res.rank ? ` (#${res.rank})` : ''} • v${APP_VERSION}`;
       }
@@ -7330,6 +7987,7 @@ export class AC130Simulator {
           if (slot && slot.children.length === 0) {
             this.leaderboard.renderGoogleSignInButton(slot, () => {
               this._setLeaderboardStatus(`Signed in as ${this.leaderboard.getActivePlayerName()}.`, false);
+              this._syncMainMenuAuthUI();
               this._renderLeaderboardModal();
             });
           }
@@ -7501,6 +8159,7 @@ export class AC130Simulator {
 
   _continueEndless() {
     this.audio.init();
+    this.victoryLeaderboardOpen = false;
     this.endlessMode = true;
     this.state = 'PLAYING';
     this.isFiring = false;
@@ -7518,10 +8177,11 @@ export class AC130Simulator {
     this.spawnTimer = 1.5;
     this.vehicleTimer = 6.0;
 
-    document.getElementById('modal-debrief').classList.add('hidden-ui');
-    document.getElementById('hud').classList.remove('hidden-ui');
-    document.getElementById('touch-controls').classList.remove('hidden-ui');
-    document.getElementById('hud-progress-bar').style.width = '100%';
+    this._hideAllModals();
+    document.getElementById('hud')?.classList.remove('hidden-ui');
+    document.getElementById('touch-controls')?.classList.remove('hidden-ui');
+    const prog = document.getElementById('hud-progress-bar');
+    if (prog) prog.style.width = '100%';
     this._updateMissionHUD();
     this._addRadio('OVERLORD', 'Endless Overwatch authorized. Maintain orbit and neutralize all hostile reinforcements.');
     this._requestPointerLock();
@@ -7531,16 +8191,18 @@ export class AC130Simulator {
     this.audio.init();
     this.audio.playRelayClick();
     if (this.state === 'INSPECTOR') {
-      document.getElementById('inspector-hud').classList.add('hidden-ui');
-      if (this.prevStateBeforeInspector === 'PLAYING') {
-        this._startMission();
+      document.getElementById('inspector-hud')?.classList.add('hidden-ui');
+      if (this.prevStateBeforeInspector === 'SETTINGS') {
+        this.state = 'SETTINGS';
+        document.getElementById('modal-settings')?.classList.remove('hidden-ui');
       } else if (this.prevStateBeforeInspector === 'PAUSED') {
         this.state = 'PAUSED';
-        document.getElementById('modal-pause').classList.remove('hidden-ui');
-        document.getElementById('hud').classList.remove('hidden-ui');
+        document.getElementById('modal-pause')?.classList.remove('hidden-ui');
+        document.getElementById('hud')?.classList.remove('hidden-ui');
+      } else if (this.prevStateBeforeInspector === 'PLAYING') {
+        this._startMission();
       } else {
-        this.state = 'BRIEFING';
-        document.getElementById('modal-briefing').classList.remove('hidden-ui');
+        this._openMainMenu();
       }
       return;
     }
@@ -7551,41 +8213,10 @@ export class AC130Simulator {
     this._exitPointerLock();
     this._clearReticle();
 
-    document.getElementById('modal-briefing').classList.add('hidden-ui');
-    document.getElementById('modal-pause').classList.add('hidden-ui');
-    document.getElementById('modal-debrief').classList.add('hidden-ui');
-    document.getElementById('modal-realmap').classList.add('hidden-ui');
-    document.getElementById('hud').classList.add('hidden-ui');
-    document.getElementById('touch-controls').classList.add('hidden-ui');
-    document.getElementById('inspector-hud').classList.remove('hidden-ui');
-  }
-
-  _openRealMapModal() {
-    this.audio.init();
-    this.audio.playRelayClick();
-    if (this.state === 'PLAYING') {
-      this.prevStateBeforeRealMap = 'PLAYING';
-      this.state = 'PAUSED';
-    } else {
-      this.prevStateBeforeRealMap = this.state;
-    }
-    this.isFiring = false;
-    this._exitPointerLock();
-    this._clearReticle();
-    document.getElementById('modal-pause').classList.add('hidden-ui');
-    document.getElementById('modal-debrief').classList.add('hidden-ui');
-    document.getElementById('modal-realmap').classList.remove('hidden-ui');
-  }
-
-  _closeRealMapModal() {
-    document.getElementById('modal-realmap').classList.add('hidden-ui');
-    if (this.prevStateBeforeRealMap === 'PLAYING') {
-      this._resumeMission();
-    } else if (this.prevStateBeforeRealMap === 'PAUSED') {
-      document.getElementById('modal-pause').classList.remove('hidden-ui');
-    } else if (this.prevStateBeforeRealMap === 'ENDED') {
-      document.getElementById('modal-debrief').classList.remove('hidden-ui');
-    }
+    this._hideAllModals();
+    document.getElementById('hud')?.classList.add('hidden-ui');
+    document.getElementById('touch-controls')?.classList.add('hidden-ui');
+    document.getElementById('inspector-hud')?.classList.remove('hidden-ui');
   }
 
   async _loadRealWorldAO(lat, lon, name) {
@@ -7594,25 +8225,24 @@ export class AC130Simulator {
     const pctEl = document.getElementById('realmap-status-pct');
     const bar = document.getElementById('realmap-status-bar');
 
-    box.classList.remove('hidden-ui');
+    if (box) box.classList.remove('hidden-ui');
     const setProg = (p, msg) => {
-      txt.textContent = msg;
-      pctEl.textContent = `${p}%`;
-      bar.style.width = `${p}%`;
+      if (txt) txt.textContent = msg;
+      if (pctEl) pctEl.textContent = `${p}%`;
+      if (bar) bar.style.width = `${p}%`;
     };
 
     try {
       const mapData = await RealWorldMapLoader.loadLocation(lat, lon, name, setProg);
+      this.currentLevelIdx = -1;
       setActiveMap(mapData);
-      this._buildActiveWorld();
-      this._resetMissionEntities();
       setTimeout(() => {
-        box.classList.add('hidden-ui');
-        this._startMission();
+        if (box) box.classList.add('hidden-ui');
+        this._deployCurrentMapWithCutscene(this.selectedMode);
         if (mapData.summary) {
-          this._addRadio('SATCOM', `3D AO loaded — ${mapData.summary}`);
+          setTimeout(() => this._addRadio('SATCOM', `3D AO loaded — ${mapData.summary}`), 600);
         }
-      }, 550);
+      }, 320);
     } catch (err) {
       setProg(0, `Error: ${err.message || 'Failed to load geospatial tiles'}`);
     }
@@ -7620,8 +8250,8 @@ export class AC130Simulator {
 
   _getSelectableWeaponSlots() {
     const slots = [0, 1, 2];
-    if (this.arcade.hasNuke()) slots.push(3);
-    if (this.arcade.hasSwarm()) slots.push(4);
+    if (this.arcade.hasSwarm()) slots.push(3);
+    if (this.arcade.hasNuke()) slots.push(4);
     return slots;
   }
 
@@ -7637,17 +8267,17 @@ export class AC130Simulator {
   _selectWeapon(idx, explicit = false) {
     if (explicit && idx === 3) {
       if (!this.arcade.enabled) return;
-      if (!this.arcade.hasNuke()) {
+      if (!this.arcade.hasSwarm()) {
         this.audio.playRelayClick();
-        this._addRadio('FIRE CONTROL', 'Station 4 empty — shoot a ☢ +1 NUKE drop to arm!');
+        this._addRadio('FIRE CONTROL', 'Station 4 empty — shoot a ✦ +5 SWARM or ∞ INF AMMO drop to arm!');
         return;
       }
       this.weaponIdx = 3;
     } else if (explicit && idx === 4) {
       if (!this.arcade.enabled) return;
-      if (!this.arcade.hasSwarm()) {
+      if (!this.arcade.hasNuke()) {
         this.audio.playRelayClick();
-        this._addRadio('FIRE CONTROL', 'Station 5 empty — shoot a ✦ +1 SWARM drop to arm!');
+        this._addRadio('FIRE CONTROL', 'Station 5 empty — shoot a ☢ +1 NUKE or ∞ INF AMMO drop to arm!');
         return;
       }
       this.weaponIdx = 4;
@@ -7667,6 +8297,7 @@ export class AC130Simulator {
     this.calibFlicker = 1.0;
     this.audio.playRelayClick();
     document.body.classList.toggle('bhot-mode', this.isBlackHot);
+    this._syncSettingsUI();
   }
 
   _toggleArcadeMode() {
@@ -7676,7 +8307,7 @@ export class AC130Simulator {
     if (this.arcade.enabled) {
       this.powerupTimer = Math.min(this.powerupTimer, 2.5);
       if (this.state === 'PLAYING') {
-        this.arcade.showCallout('ARCADE MODE ENGAGED!', 'SHOOT SUPPLY DROPS: 0° SPREAD • OVERDRIVE • NUKES', 2);
+        this.arcade.showCallout('ARCADE MODE ENGAGED!', 'SHOOT SUPPLY CRATES: 0° SPREAD • OVERDRIVE • ∞ AMMO • SWARM • NUKE', 2);
       }
     } else {
       this._clearArcadePowerups();
@@ -7715,49 +8346,58 @@ export class AC130Simulator {
       if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
       this.keys[e.code] = true;
 
+      if (this.state === 'CUTSCENE') {
+        if (e.code === 'Space' || e.code === 'Escape' || e.code === 'Enter') {
+          e.preventDefault();
+          this._finishCutscene();
+        }
+        return;
+      }
+
       if (e.code === 'Tab') {
         e.preventDefault();
         this._togglePolarity();
-      } else if (e.code === 'Digit1') {
+      } else if (e.code === 'Digit1' && this.state === 'PLAYING') {
         this._selectWeapon(0, true);
-      } else if (e.code === 'Digit2') {
+      } else if (e.code === 'Digit2' && this.state === 'PLAYING') {
         this._selectWeapon(1, true);
-      } else if (e.code === 'Digit3') {
+      } else if (e.code === 'Digit3' && this.state === 'PLAYING') {
         this._selectWeapon(2, true);
-      } else if (e.code === 'Digit4') {
+      } else if (e.code === 'Digit4' && this.state === 'PLAYING') {
         this._selectWeapon(3, true);
-      } else if (e.code === 'Digit5') {
+      } else if (e.code === 'Digit5' && this.state === 'PLAYING') {
         this._selectWeapon(4, true);
-      } else if (e.code === 'KeyF') {
+      } else if (e.code === 'KeyF' && this.state === 'PLAYING') {
         this._cycleWeapon(1);
       } else if (e.code === 'KeyE' && this.state === 'PLAYING') {
         this._setSquadWaypoint(this.aimTarget.x, this.aimTarget.z);
       } else if (e.code === 'KeyR' && this.state === 'PLAYING') {
         this._clearSquadWaypoint(false);
-      } else if (e.code === 'KeyX') {
-        this._toggleArcadeMode();
       } else if (e.code === 'KeyL') {
-        if (!document.getElementById('modal-leaderboard').classList.contains('hidden-ui')) {
-          this._closeLeaderboardModal();
-        } else {
+        const lbModal = document.getElementById('modal-leaderboard');
+        if (lbModal && !lbModal.classList.contains('hidden-ui')) {
+          if (!this.victoryLeaderboardOpen) this._closeLeaderboardModal();
+        } else if (this.state === 'PLAYING' || this.state === 'PAUSED' || this.state === 'MAIN_MENU') {
           this._openLeaderboardModal();
         }
-      } else if (e.code === 'KeyM') {
-        this._toggleInspector();
-      } else if (e.code === 'KeyG') {
-        if (!document.getElementById('modal-realmap').classList.contains('hidden-ui')) {
-          this._closeRealMapModal();
-        } else {
-          this._openRealMapModal();
-        }
       } else if (e.code === 'KeyP' || e.code === 'Escape') {
-        if (!document.getElementById('modal-leaderboard').classList.contains('hidden-ui')) {
-          this._closeLeaderboardModal();
-        } else if (!document.getElementById('modal-realmap').classList.contains('hidden-ui')) {
-          this._closeRealMapModal();
-        } else if (this.state === 'PLAYING') this._pauseMission();
-        else if (this.state === 'PAUSED') this._resumeMission();
-        else if (this.state === 'INSPECTOR') this._toggleInspector();
+        const lbModal = document.getElementById('modal-leaderboard');
+        if (lbModal && !lbModal.classList.contains('hidden-ui')) {
+          if (!this.victoryLeaderboardOpen) this._closeLeaderboardModal();
+        } else if (this.state === 'SETTINGS') {
+          this._closeSettings();
+        } else if (this.state === 'MODE_SELECT') {
+          this._openMainMenu();
+        } else if (this.state === 'LEVEL_SELECT') {
+          if (this.selectedMode === 'SANDBOX') this._openMainMenu();
+          else this._openModeSelect();
+        } else if (this.state === 'PLAYING') {
+          this._pauseMission();
+        } else if (this.state === 'PAUSED') {
+          this._resumeMission();
+        } else if (this.state === 'INSPECTOR') {
+          this._toggleInspector();
+        }
       } else if (e.code === 'Space' && this.state === 'PLAYING') {
         e.preventDefault();
         this.isFiring = true;
@@ -7778,6 +8418,10 @@ export class AC130Simulator {
 
     this.viewport.addEventListener('mousedown', (e) => {
       this.audio.init();
+      if (this.state === 'CUTSCENE') {
+        this._finishCutscene();
+        return;
+      }
       if (this.state === 'PLAYING') {
         if (e.button === 0) {
           if (!this.pointerLocked && !this.pointerLockUnsupported) {
@@ -7833,6 +8477,10 @@ export class AC130Simulator {
 
     this.viewport.addEventListener('touchstart', (e) => {
       this.audio.init();
+      if (this.state === 'CUTSCENE') {
+        this._finishCutscene();
+        return;
+      }
       if (e.touches.length === 1) {
         const t = e.touches[0];
         this.touchDragId = t.identifier;
@@ -7865,56 +8513,127 @@ export class AC130Simulator {
     });
 
     const touchFire = document.getElementById('touch-fire');
-    touchFire.addEventListener('touchstart', (e) => { e.preventDefault(); this.audio.init(); this.isFiring = true; });
-    touchFire.addEventListener('touchend', (e) => { e.preventDefault(); this.isFiring = false; });
+    touchFire?.addEventListener('touchstart', (e) => { e.preventDefault(); this.audio.init(); this.isFiring = true; });
+    touchFire?.addEventListener('touchend', (e) => { e.preventDefault(); this.isFiring = false; });
 
-    document.getElementById('btn-start-mission').addEventListener('click', () => this._startMission());
-    document.getElementById('btn-resume').addEventListener('click', () => this._resumeMission());
-    document.getElementById('btn-pause').addEventListener('click', () => this._pauseMission());
-    document.getElementById('btn-restart').addEventListener('click', () => {
-      this._resetMissionEntities();
-      this._startMission();
+    // 1. Main Menu Controls
+    document.getElementById('btn-menu-new-game')?.addEventListener('click', () => this._openModeSelect());
+    document.getElementById('btn-menu-sandbox')?.addEventListener('click', () => this._openLevelSelect('SANDBOX'));
+    document.getElementById('btn-menu-settings')?.addEventListener('click', () => this._openSettings());
+    document.getElementById('btn-menu-leaderboard')?.addEventListener('click', () => {
+      this.victoryLeaderboardOpen = false;
+      this._openLeaderboardModal();
     });
-    document.getElementById('btn-debrief-restart').addEventListener('click', () => {
-      this._resetMissionEntities();
-      this._startMission();
+    document.getElementById('btn-menu-signout')?.addEventListener('click', () => {
+      this.leaderboard.signOut();
+      const s1 = document.getElementById('menu-google-btn-slot');
+      const s2 = document.getElementById('lb-google-btn-slot');
+      if (s1) s1.innerHTML = '';
+      if (s2) s2.innerHTML = '';
+      this._syncMainMenuAuthUI();
     });
-    document.getElementById('btn-endless').addEventListener('click', () => this._continueEndless());
 
-    document.getElementById('btn-set-wp').addEventListener('click', () => {
+    // 2. Mode Select Controls
+    document.getElementById('btn-mode-realistic')?.addEventListener('click', () => this._openLevelSelect('REALISTIC'));
+    document.getElementById('btn-mode-arcade')?.addEventListener('click', () => this._openLevelSelect('ARCADE'));
+    document.getElementById('btn-mode-back')?.addEventListener('click', () => this._openMainMenu());
+
+    // 3. Level Select Controls
+    document.getElementById('btn-level-back')?.addEventListener('click', () => {
+      if (this.selectedMode === 'SANDBOX') this._openMainMenu();
+      else this._openModeSelect();
+    });
+
+    // 4. Settings Controls
+    document.getElementById('btn-settings-close')?.addEventListener('click', () => this._closeSettings());
+    document.getElementById('btn-set-audio')?.addEventListener('click', () => {
+      this.audio.init();
+      this.audio.muted = !this.audio.muted;
+      if (this.audio.master) this.audio.master.gain.value = this.audio.muted ? 0 : 0.42;
+      this._syncSettingsUI();
+    });
+    document.getElementById('btn-set-polarity')?.addEventListener('click', () => this._togglePolarity());
+    document.getElementById('set-callsign-input')?.addEventListener('change', (e) => {
+      this.leaderboard.setCallsign(e.target.value);
+      this._syncSettingsUI();
+    });
+    document.getElementById('btn-set-inspector')?.addEventListener('click', () => this._toggleInspector());
+    document.getElementById('btn-set-reset-progress')?.addEventListener('click', () => {
+      this._saveUnlockedLevelIdx(0);
+      this._syncSettingsUI();
+    });
+
+    // 5. In-Game & Pause Controls
+    document.getElementById('btn-pause')?.addEventListener('click', () => this._pauseMission());
+    document.getElementById('btn-resume')?.addEventListener('click', () => this._resumeMission());
+    document.getElementById('btn-pause-settings')?.addEventListener('click', () => this._openSettings());
+    document.getElementById('btn-pause-leaderboard')?.addEventListener('click', () => {
+      this.victoryLeaderboardOpen = false;
+      this._openLeaderboardModal();
+    });
+    document.getElementById('btn-restart')?.addEventListener('click', () => {
+      this._deployCurrentMapWithCutscene(this.selectedMode, true);
+    });
+    document.getElementById('btn-pause-menu')?.addEventListener('click', () => this._openMainMenu());
+
+    // 6. Fail (Game Over) Controls
+    document.getElementById('btn-fail-restart')?.addEventListener('click', () => {
+      this._deployCurrentMapWithCutscene(this.selectedMode, true);
+    });
+    document.getElementById('btn-fail-menu')?.addEventListener('click', () => this._openMainMenu());
+
+    // 7. Post-Victory Leaderboard Banner Actions
+    document.getElementById('btn-win-next-level')?.addEventListener('click', () => {
+      const nextIdx = this.currentLevelIdx + 1;
+      if (nextIdx >= 0 && nextIdx < CUSTOM_LEVELS.length) {
+        this._deployLevel(nextIdx, this.selectedMode);
+      }
+    });
+    document.getElementById('btn-win-endless')?.addEventListener('click', () => this._continueEndless());
+    document.getElementById('btn-win-replay')?.addEventListener('click', () => {
+      this._deployCurrentMapWithCutscene(this.selectedMode, true);
+    });
+    document.getElementById('btn-win-menu')?.addEventListener('click', () => this._openMainMenu());
+
+    // 8. Sandbox Persistent Power-Up Controls
+    document.querySelectorAll('[data-sb-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.sbKey;
+        const nextVal = !this.arcade.sandboxToggles[key];
+        this.arcade.setSandboxToggle(key, nextVal);
+        if (nextVal && (key === 'noCooldown' || key === 'zeroSpread' || key === 'infiniteAmmo')) {
+          for (let i = 0; i < this.weaponCooldowns.length; i++) this.weaponCooldowns[i] = 0;
+          this.gatlingOverheated = false;
+          this.gatlingHeat = 0;
+        }
+        this.audio.playRelayClick();
+        this._syncSandboxButtons();
+      });
+    });
+    document.getElementById('sb-spawn-wave')?.addEventListener('click', () => {
+      this.audio.playRelayClick();
+      this._spawnEdgeInfantrySquad(5, true);
+      this._spawnVehicle(Math.random() < 0.5 ? 'technical' : 'cargo');
+      this._addRadio('SANDBOX', 'Hostile wave & armored vehicle spawned!');
+    });
+    document.getElementById('sb-spawn-crate')?.addEventListener('click', () => {
+      this.audio.playRelayClick();
+      this._spawnArcadePowerup();
+      this._addRadio('SANDBOX', 'Supply drop deployed into AO.');
+    });
+
+    // 9. Waypoints & Inspector Controls
+    document.getElementById('btn-set-wp')?.addEventListener('click', () => {
       this._setSquadWaypoint(this.aimTarget.x, this.aimTarget.z);
     });
-    document.getElementById('btn-auto-obj').addEventListener('click', () => {
+    document.getElementById('btn-auto-obj')?.addEventListener('click', () => {
       this._clearSquadWaypoint(false);
     });
+    document.getElementById('insp-polarity')?.addEventListener('click', () => this._togglePolarity());
+    document.getElementById('insp-close')?.addEventListener('click', () => this._toggleInspector());
 
-    document.getElementById('btn-polarity').addEventListener('click', () => this._togglePolarity());
-    document.getElementById('insp-polarity').addEventListener('click', () => this._togglePolarity());
-
-    document.getElementById('btn-arcade').addEventListener('click', () => this._toggleArcadeMode());
-    document.getElementById('btn-brief-arcade').addEventListener('click', () => this._toggleArcadeMode());
-    document.getElementById('btn-pause-arcade').addEventListener('click', () => this._toggleArcadeMode());
-
-    document.getElementById('btn-inspector').addEventListener('click', () => this._toggleInspector());
-    document.getElementById('btn-brief-inspector').addEventListener('click', () => this._toggleInspector());
-    document.getElementById('btn-pause-inspector').addEventListener('click', () => this._toggleInspector());
-    document.getElementById('insp-close').addEventListener('click', () => this._toggleInspector());
-
-    document.getElementById('btn-realmap').addEventListener('click', () => this._openRealMapModal());
-    document.getElementById('btn-brief-realmap').addEventListener('click', () => this._openRealMapModal());
-    document.getElementById('btn-pause-realmap').addEventListener('click', () => this._openRealMapModal());
-    document.getElementById('btn-debrief-realmap').addEventListener('click', () => this._openRealMapModal());
-    document.getElementById('btn-realmap-close').addEventListener('click', () => this._closeRealMapModal());
-
-    // Leaderboard modal open/close, tabs, filters, Google OAuth & score submission
-    ['btn-leaderboard', 'btn-brief-leaderboard', 'btn-pause-leaderboard', 'btn-debrief-leaderboard'].forEach((id) => {
-      document.getElementById(id)?.addEventListener('click', () => this._openLeaderboardModal());
-    });
+    // 10. Leaderboard Modal Controls
     document.getElementById('btn-lb-close')?.addEventListener('click', () => this._closeLeaderboardModal());
-    document.getElementById('btn-debrief-submit-online')?.addEventListener('click', () => {
-      this._openLeaderboardModal('online', 'REGULATION');
-      if (this.leaderboard.isSignedIn()) this._submitCurrentRunOnline();
-    });
 
     document.querySelectorAll('[data-lb-board]').forEach((bBtn) => {
       bBtn.addEventListener('click', () => {
@@ -7973,6 +8692,9 @@ export class AC130Simulator {
       this.lbShowSetup = false;
       const slot = document.getElementById('lb-google-btn-slot');
       if (slot) slot.innerHTML = '';
+      const menuSlot = document.getElementById('menu-google-btn-slot');
+      if (menuSlot) menuSlot.innerHTML = '';
+      this._syncMainMenuAuthUI();
       this._renderLeaderboardModal();
       if (this.leaderboard.isOnlineConfigured()) {
         this._refreshOnlineLeaderboard(true);
@@ -7982,7 +8704,10 @@ export class AC130Simulator {
       this.leaderboard.signOut();
       const slot = document.getElementById('lb-google-btn-slot');
       if (slot) slot.innerHTML = '';
+      const menuSlot = document.getElementById('menu-google-btn-slot');
+      if (menuSlot) menuSlot.innerHTML = '';
       this._setLeaderboardStatus('Signed out of Google.', false);
+      this._syncMainMenuAuthUI();
       this._renderLeaderboardModal();
     });
     document.getElementById('btn-lb-save-current')?.addEventListener('click', () => {
@@ -7997,11 +8722,13 @@ export class AC130Simulator {
       this._submitCurrentRunOnline();
     });
 
+    // 11. Helldivers-Style Weapon Rail Click Handlers
     for (let i = 0; i < 5; i++) {
       const btn = document.getElementById(`btn-wpn-${i}`);
       if (btn) btn.addEventListener('click', () => this._selectWeapon(i, true));
     }
 
+    // 12. Inspector Unit Selector
     document.querySelectorAll('.insp-unit-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.audio.playRelayClick();
@@ -8009,42 +8736,37 @@ export class AC130Simulator {
       });
     });
 
+    // 13. Custom Real-World Location Presets & Search inside Level Select
     document.querySelectorAll('.preset-ao-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.audio.init();
-        if (btn.dataset.preset === 'synthetic') {
-          setActiveMap(DEFAULT_MAP_DATA);
-          this._buildActiveWorld();
-          this._resetMissionEntities();
-          this._startMission();
-        } else {
-          this._loadRealWorldAO(parseFloat(btn.dataset.lat), parseFloat(btn.dataset.lon), btn.dataset.name);
-        }
+        this._loadRealWorldAO(parseFloat(btn.dataset.lat), parseFloat(btn.dataset.lon), btn.dataset.name);
       });
     });
 
     const triggerSearch = async () => {
-      const val = document.getElementById('realmap-input').value;
+      const inputEl = document.getElementById('realmap-input');
+      const val = inputEl ? inputEl.value : '';
       if (!val.trim()) return;
       const box = document.getElementById('realmap-status-box');
       const txt = document.getElementById('realmap-status-text');
       const pctEl = document.getElementById('realmap-status-pct');
       const bar = document.getElementById('realmap-status-bar');
-      box.classList.remove('hidden-ui');
-      txt.textContent = 'Resolving coordinates via OpenStreetMap Nominatim...';
-      pctEl.textContent = '5%';
-      bar.style.width = '5%';
+      if (box) box.classList.remove('hidden-ui');
+      if (txt) txt.textContent = 'Resolving coordinates via OpenStreetMap Nominatim...';
+      if (pctEl) pctEl.textContent = '5%';
+      if (bar) bar.style.width = '5%';
       try {
         const loc = await RealWorldMapLoader.geocodeQuery(val);
         await this._loadRealWorldAO(loc.lat, loc.lon, loc.name);
       } catch (err) {
-        txt.textContent = err.message || 'Location search failed.';
-        pctEl.textContent = 'ERR';
+        if (txt) txt.textContent = err.message || 'Location search failed.';
+        if (pctEl) pctEl.textContent = 'ERR';
       }
     };
 
-    document.getElementById('btn-realmap-search').addEventListener('click', triggerSearch);
-    document.getElementById('realmap-input').addEventListener('keydown', (e) => {
+    document.getElementById('btn-realmap-search')?.addEventListener('click', triggerSearch);
+    document.getElementById('realmap-input')?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') triggerSearch();
     });
   }
@@ -8071,7 +8793,7 @@ export class AC130Simulator {
 
     const cRect = this.compassCanvas.getBoundingClientRect();
     this.compassCanvas.width = Math.max(240, Math.floor(cRect.width || 320));
-    this.compassCanvas.height = 28;
+    this.compassCanvas.height = 24;
   }
 
   /* -------------------------------------------------------------------
@@ -8096,6 +8818,15 @@ export class AC130Simulator {
       return;
     }
 
+    if (this.state === 'CUTSCENE') {
+      this._updateCutscene(dt);
+      this.renderer.setRenderTarget(this.renderTarget);
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.postScene, this.postCamera);
+      return;
+    }
+
     if (this.state === 'PLAYING') {
       const slewKey = 560 * dt;
       let kx = 0, ky = 0;
@@ -8107,8 +8838,14 @@ export class AC130Simulator {
 
       this.orbitAngle += this.orbitSpeed * dt;
       this._updateCombat(dt);
-    } else if (this.state === 'BRIEFING' || this.state === 'ENDED') {
-      // Slow live orbiting backdrop on briefing/debrief screens (frozen while PAUSED)
+    } else if (
+      this.state === 'MAIN_MENU' ||
+      this.state === 'MODE_SELECT' ||
+      this.state === 'LEVEL_SELECT' ||
+      this.state === 'SETTINGS' ||
+      this.state === 'ENDED'
+    ) {
+      // Slow live orbiting FLIR backdrop on menu/end screens (frozen while PAUSED)
       this.orbitAngle += this.orbitSpeed * 0.35 * dt;
     }
 

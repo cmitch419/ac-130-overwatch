@@ -1298,4 +1298,131 @@ export class ThermalAssetLib {
       strobeSprite
     };
   }
+
+  /* =====================================================================
+     AC-130H SPECTRE GUNSHIP (FOR CLOUD-DESCENT INSERTION CUTSCENE)
+     ===================================================================== */
+  createAC130Model() {
+    const root = new THREE.Group();
+    const addBox = (p, sx, sy, sz, x, y, z, mat) => this._addBox(p, sx, sy, sz, x, y, z, mat);
+    const addCyl = (p, r, h, x, y, z, mat, geo) => this._addCyl(p, r, h, x, y, z, mat, geo);
+    const addSph = (p, sx, sy, sz, x, y, z, mat, geo) => this._addSphere(p, sx, sy, sz, x, y, z, mat, geo);
+
+    // Forward-facing along +Z
+    // Main Fuselage Cylinder
+    const fuselage = addCyl(root, 1.95, 16.5, 0, 0, 0.5, this.mat.hullHeli, this.geo.cyl16);
+    fuselage.rotation.x = Math.PI / 2;
+
+    // Cockpit Nose Cone & Radome
+    const noseMid = addCyl(root, 1.65, 3.6, 0, -0.15, 10.2, this.mat.hullHeli, this.geo.cyl16);
+    noseMid.rotation.x = Math.PI / 2;
+    const radome = addSph(root, 2.35, 2.1, 3.2, 0, -0.35, 12.1, this.mat.hullHeliDark, this.geo.sphere12);
+    radome.name = 'radome';
+
+    // Dark Cockpit Windscreen Visor Band
+    addBox(root, 2.3, 0.72, 1.85, 0, 0.65, 10.2, this.mat.glass);
+    // Under-nose AN/AAQ-26 FLIR Sensor Ball
+    addSph(root, 0.75, 0.75, 0.75, -0.45, -1.75, 9.6, this.mat.metalDark);
+    addSph(root, 0.36, 0.36, 0.36, -0.45, -1.85, 9.95, this.mat.engineHot);
+
+    // Upswept Aft Cargo Tail Boom
+    const tailBoom = addCyl(root, 1.55, 7.6, 0, 0.55, -10.8, this.mat.hullHeli, this.geo.cyl12);
+    tailBoom.rotation.x = Math.PI / 2 + 0.14;
+    const tailCap = addSph(root, 1.45, 1.35, 2.6, 0, 1.15, -14.8, this.mat.hullHeliDark, this.geo.sphere8);
+    tailCap.name = 'tailCap';
+
+    // Landing Gear Sponsons along lower fuselage flanks
+    for (const sx of [-2.05, 2.05]) {
+      addBox(root, 0.75, 1.25, 6.2, sx, -1.15, 0.2, this.mat.hullHeliDark);
+    }
+
+    // High Straight-Tapered Hercules Main Wings
+    addBox(root, 32.0, 0.55, 3.8, 0, 1.55, 1.2, this.mat.hullHeliWarm);
+    addBox(root, 22.0, 0.72, 4.4, 0, 1.50, 1.3, this.mat.hullHeli);
+    // Wingtip pods
+    for (const sx of [-16.1, 16.1]) {
+      const tipPod = addCyl(root, 0.28, 3.2, sx, 1.55, 1.2, this.mat.hullHeliDark);
+      tipPod.rotation.x = Math.PI / 2;
+    }
+
+    // Tall Swept Vertical Stabilizer + Horizontal Tailplanes
+    const vStab = addBox(root, 0.52, 6.8, 4.2, 0, 4.4, -12.6, this.mat.hullHeli);
+    vStab.rotation.x = -0.22;
+    addBox(root, 12.6, 0.36, 2.4, 0, 1.5, -13.2, this.mat.hullHeliWarm);
+
+    // 4x Allison T56 Turboprop Engine Nacelles + Hot Exhausts + Spinning 4-Blade Props
+    const props = [];
+    const engineXs = [-10.2, -5.4, 5.4, 10.2];
+    for (const ex of engineXs) {
+      const nac = addCyl(root, 0.72, 4.6, ex, 0.95, 2.5, this.mat.hullHeliDark, this.geo.cyl12);
+      nac.rotation.x = Math.PI / 2;
+      // Glowing thermal turbine exhaust pipes behind wing
+      const exh = addCyl(root, 0.42, 1.2, ex, 0.92, -0.2, this.mat.exhaustBlazing, this.geo.cyl8);
+      exh.rotation.x = Math.PI / 2;
+
+      const propGroup = new THREE.Group();
+      propGroup.position.set(ex, 0.95, 4.95);
+      root.add(propGroup);
+
+      // Spinner cone
+      const spin = new THREE.Mesh(this.geo.cone8, this.mat.metalCold);
+      spin.scale.set(0.65, 1.0, 0.65);
+      spin.rotation.x = Math.PI / 2;
+      spin.position.z = 0.35;
+      propGroup.add(spin);
+
+      // 4 propeller blades
+      for (let b = 0; b < 4; b++) {
+        const ang = (b * Math.PI) / 2;
+        const blade = new THREE.Mesh(this.geo.box, this.mat.rotorBlade);
+        blade.scale.set(0.24, 3.6, 0.08);
+        blade.rotation.z = ang;
+        propGroup.add(blade);
+      }
+
+      // Translucent rotor blur disc
+      const disc = new THREE.Mesh(
+        new THREE.CircleGeometry(2.05, 20),
+        new THREE.MeshBasicMaterial({
+          map: this.rotorBlurTex,
+          transparent: true,
+          opacity: 0.48,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        })
+      );
+      propGroup.add(disc);
+      props.push(propGroup);
+    }
+
+    // Iconic Portside (Left / +X when looking forward? Left of +Z is +X in right-handed Three.js!) Weapon Suite
+    // In Three.js (+Z forward, +Y up), port/left wing is +X. Let's put guns on +X side!
+    const barrel105 = addCyl(root, 0.16, 2.8, 2.4, -0.55, -2.6, this.mat.engineHot);
+    barrel105.rotation.z = Math.PI / 2 + 0.25;
+    const barrel40 = addCyl(root, 0.11, 2.2, 2.25, -0.55, -0.6, this.mat.engineHot);
+    barrel40.rotation.z = Math.PI / 2 + 0.25;
+    const barrel25 = addCyl(root, 0.09, 1.6, 2.15, -0.55, 2.4, this.mat.engineHot);
+    barrel25.rotation.z = Math.PI / 2 + 0.25;
+
+    // Wingtip & Tail IR Strobe Flares
+    const strobes = [];
+    for (const [sx, sy, sz] of [[-16.2, 1.6, 1.2], [16.2, 1.6, 1.2], [0, 7.9, -13.6]]) {
+      const sp = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.strobeTex,
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.9,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        })
+      );
+      sp.position.set(sx, sy, sz);
+      sp.scale.set(3.8, 3.8, 1);
+      root.add(sp);
+      strobes.push(sp);
+    }
+
+    return { root, props, strobes };
+  }
 }

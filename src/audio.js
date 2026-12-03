@@ -89,7 +89,22 @@ export class TacticalAudio {
       osc.stop(t + 0.19);
       this._noiseBurst(0.11, 720, 0.28, t);
     } else if (weaponId === 3) {
-      // Tactical Nuke release: deep bomb-bay clunk + descending whistle
+      // Swarm carrier missile ignition whoosh (Slot 4)
+      this._noiseBurst(0.48, 1200, 0.36, t);
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(160, t);
+      osc.frequency.exponentialRampToValueAtTime(520, t + 0.22);
+      osc.frequency.exponentialRampToValueAtTime(190, t + 0.48);
+      g.gain.setValueAtTime(0.24, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.50);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.52);
+    } else if (weaponId === 4) {
+      // Tactical Nuke release: deep bomb-bay clunk + descending whistle (Slot 5)
       const clunk = this.ctx.createOscillator();
       const cg = this.ctx.createGain();
       clunk.type = 'sine';
@@ -113,21 +128,6 @@ export class TacticalAudio {
       wg.connect(this.master);
       whistle.start(t + 0.06);
       whistle.stop(t + 1.32);
-    } else if (weaponId === 4) {
-      // Swarm carrier missile ignition whoosh
-      this._noiseBurst(0.48, 1200, 0.36, t);
-      const osc = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(160, t);
-      osc.frequency.exponentialRampToValueAtTime(520, t + 0.22);
-      osc.frequency.exponentialRampToValueAtTime(190, t + 0.48);
-      g.gain.setValueAtTime(0.24, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.50);
-      osc.connect(g);
-      g.connect(this.master);
-      osc.start(t);
-      osc.stop(t + 0.52);
     } else {
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
@@ -163,7 +163,10 @@ export class TacticalAudio {
     } else if (weaponId === 1) {
       this._noiseBurst(0.42, 460, 0.34, t);
     } else if (weaponId === 3) {
-      // Massive nuclear detonation: seismic sub-drop + multi-stage shockwave roar
+      // Punchy micro-missile warhead crack (Slot 4)
+      this._noiseBurst(0.32, 680, 0.28, t);
+    } else if (weaponId === 4) {
+      // Massive nuclear detonation: seismic sub-drop + multi-stage shockwave roar (Slot 5)
       this._noiseBurst(2.4, 180, 0.95, t);
       this._noiseBurst(1.6, 520, 0.55, t + 0.08);
       const sub = this.ctx.createOscillator();
@@ -177,9 +180,6 @@ export class TacticalAudio {
       g.connect(this.master);
       sub.start(t);
       sub.stop(t + 2.4);
-    } else if (weaponId === 4) {
-      // Punchy micro-missile warhead crack
-      this._noiseBurst(0.32, 680, 0.28, t);
     } else {
       this._noiseBurst(0.12, 950, 0.12, t);
     }
@@ -267,6 +267,7 @@ export class TacticalAudio {
     const notes =
       type === 'nuke' ? [330, 440, 554.37, 659.25, 880] :
       type === 'swarm' ? [392.0, 523.25, 659.25, 987.77, 1318.51] :
+      type === 'infiniteAmmo' ? [440, 554.37, 659.25, 880, 1108.73] :
       type === 'noCooldown' ? [440, 587.33, 783.99, 1174.66] :
       [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => {
@@ -321,6 +322,29 @@ export class TacticalAudio {
     g.connect(this.master);
     sub.start(t);
     sub.stop(t + 1.1);
+  }
+
+  playCutsceneDescend() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    // Atmospheric cloud-deck rush + turboprop pitch swell during insertion descent
+    this._noiseBurst(2.6, 520, 0.14, t);
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(92, t);
+    osc.frequency.exponentialRampToValueAtTime(64, t + 2.4);
+    g.gain.setValueAtTime(0.01, t);
+    g.gain.linearRampToValueAtTime(0.09, t + 0.6);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 2.6);
+    const flt = this.ctx.createBiquadFilter();
+    flt.type = 'lowpass';
+    flt.frequency.value = 180;
+    osc.connect(flt);
+    flt.connect(g);
+    g.connect(this.master);
+    osc.start(t);
+    osc.stop(t + 2.65);
   }
 
   _noiseBurst(dur, cutoff, gainVal, startTime) {

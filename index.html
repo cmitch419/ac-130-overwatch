@@ -18,8 +18,8 @@
     :root {
       --hud-fg: rgba(236, 248, 240, 0.92);
       --hud-dim: rgba(210, 232, 218, 0.58);
-      --hud-bg: rgba(10, 14, 12, 0.62);
-      --hud-border: rgba(224, 244, 230, 0.34);
+      --hud-bg: rgba(10, 14, 12, 0.64);
+      --hud-border: rgba(224, 244, 230, 0.32);
       --hud-shadow: 0 0 6px rgba(0, 0, 0, 0.92);
       --hud-accent: #d8f8e1;
       --hud-warn: #ffd166;
@@ -29,7 +29,7 @@
     body.bhot-mode {
       --hud-fg: rgba(16, 22, 18, 0.92);
       --hud-dim: rgba(24, 34, 28, 0.65);
-      --hud-bg: rgba(236, 242, 238, 0.72);
+      --hud-bg: rgba(236, 242, 238, 0.76);
       --hud-border: rgba(20, 30, 24, 0.38);
       --hud-shadow: 0 0 4px rgba(255, 255, 255, 0.85);
       --hud-accent: #102016;
@@ -48,7 +48,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #141716;
+      background: #0b0e0d;
       font-family: 'Share Tech Mono', monospace;
       color: var(--hud-fg);
     }
@@ -91,9 +91,9 @@
       color: var(--hud-fg);
       border: 1px solid var(--hud-border);
       border-radius: 6px;
-      padding: 0.42rem 0.7rem;
+      padding: 0.38rem 0.68rem;
       font-family: 'Share Tech Mono', monospace;
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       letter-spacing: 0.08em;
       cursor: pointer;
       transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
@@ -122,52 +122,157 @@
       color: #eef6f0;
     }
 
-    .hud-btn.nuke-armed {
-      border-color: rgba(251, 146, 60, 0.92);
-      color: #fed7aa;
-      box-shadow: 0 0 12px rgba(251, 146, 60, 0.35);
+    /* Helldivers 2-style Left Weapon Cards */
+    .wpn-card {
+      pointer-events: auto;
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 0.62rem;
+      width: 234px;
+      padding: 0.48rem 0.68rem 0.56rem 0.58rem;
+      background: linear-gradient(90deg, rgba(10, 16, 13, 0.84), rgba(10, 16, 13, 0.54));
+      border: 1px solid var(--hud-border);
+      border-left: 3px solid rgba(216, 248, 225, 0.45);
+      border-radius: 4px;
+      color: var(--hud-fg);
+      cursor: pointer;
+      text-align: left;
+      overflow: hidden;
+      backdrop-filter: blur(4px);
+      transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease, opacity 0.15s ease;
     }
 
-    .hud-btn.nuke-armed.active {
-      background: #f97316;
-      color: #140b04;
-      border-color: #fdba74;
+    body.bhot-mode .wpn-card {
+      background: linear-gradient(90deg, rgba(235, 242, 238, 0.90), rgba(235, 242, 238, 0.68));
+      border-left-color: rgba(20, 30, 24, 0.55);
     }
 
-    .hud-btn.nuke-empty {
-      opacity: 0.48;
+    .wpn-card:hover {
+      transform: translateX(4px);
+      border-color: var(--hud-fg);
     }
 
-    body.bhot-mode .hud-btn.nuke-armed {
-      border-color: rgba(180, 68, 12, 0.95);
-      color: #7c2d12;
+    .wpn-card.active {
+      transform: translateX(9px);
+      background: linear-gradient(90deg, rgba(220, 248, 229, 0.24), rgba(14, 22, 18, 0.78));
+      border-color: #d8f8e1;
+      border-left: 4px solid #6ee7b7;
+      box-shadow: 0 0 18px rgba(110, 231, 183, 0.24);
     }
 
-    body.bhot-mode .hud-btn.nuke-armed.active {
-      background: #9a3412;
-      color: #fff7ed;
+    body.bhot-mode .wpn-card.active {
+      background: linear-gradient(90deg, rgba(20, 32, 24, 0.90), rgba(20, 32, 24, 0.72));
+      color: #eef8f1;
+      border-color: #142018;
+      border-left-color: #10b981;
+      text-shadow: none;
     }
 
-    .hud-btn.swarm-armed {
-      border-color: rgba(192, 132, 252, 0.92);
-      color: #e9d5ff;
-      box-shadow: 0 0 12px rgba(192, 132, 252, 0.38);
+    .wpn-card.wpn-empty {
+      opacity: 0.44;
     }
 
-    .hud-btn.swarm-armed.active {
-      background: #a855f7;
-      color: #160724;
+    .wpn-card.swarm-armed {
+      border-left-color: #c084fc;
+      border-color: rgba(192, 132, 252, 0.62);
+    }
+
+    .wpn-card.swarm-armed.active {
+      background: linear-gradient(90deg, rgba(168, 85, 247, 0.30), rgba(18, 12, 28, 0.82));
       border-color: #d8b4fe;
+      border-left-color: #e879f9;
+      box-shadow: 0 0 18px rgba(192, 132, 252, 0.34);
     }
 
-    body.bhot-mode .hud-btn.swarm-armed {
-      border-color: rgba(107, 33, 168, 0.95);
-      color: #581c87;
+    .wpn-card.nuke-armed {
+      border-left-color: #fb923c;
+      border-color: rgba(251, 146, 60, 0.65);
     }
 
-    body.bhot-mode .hud-btn.swarm-armed.active {
-      background: #6b21a8;
-      color: #faf5ff;
+    .wpn-card.nuke-armed.active {
+      background: linear-gradient(90deg, rgba(249, 115, 22, 0.32), rgba(26, 14, 8, 0.84));
+      border-color: #fdba74;
+      border-left-color: #fb923c;
+      box-shadow: 0 0 18px rgba(251, 146, 60, 0.36);
+    }
+
+    .wpn-key {
+      flex-shrink: 0;
+      width: 20px;
+      height: 20px;
+      border-radius: 3px;
+      border: 1px solid currentColor;
+      opacity: 0.82;
+      font-size: 0.72rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .wpn-card.active .wpn-key {
+      background: currentColor;
+      color: #0b100d;
+      opacity: 1;
+      text-shadow: none;
+    }
+
+    .wpn-svg {
+      flex-shrink: 0;
+      width: 58px;
+      height: 24px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      opacity: 0.92;
+    }
+
+    .wpn-progress-track {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.12);
+    }
+
+    .wpn-progress-fill {
+      height: 100%;
+      width: 100%;
+      background: #6ee7b7;
+      transition: width 0.08s linear;
+    }
+
+    /* Sandbox Toggle Pills */
+    .sb-btn {
+      pointer-events: auto;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.34rem 0.55rem;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(0, 0, 0, 0.35);
+      color: var(--hud-fg);
+      font-size: 0.70rem;
+      letter-spacing: 0.06em;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+
+    .sb-btn:hover {
+      border-color: var(--hud-fg);
+    }
+
+    .sb-btn.sb-on {
+      background: rgba(52, 211, 153, 0.24);
+      border-color: #6ee7b7;
+      color: #a7f3d0;
+      font-weight: 700;
     }
 
     #reticle-canvas, #compass-canvas {
@@ -183,6 +288,21 @@
       z-index: 12;
     }
 
+    /* Cutscene Fade & Telemetry */
+    #cutscene-fade {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: #000000;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.42s ease-in-out;
+    }
+
+    #cutscene-fade.blackout {
+      opacity: 1;
+    }
+
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -191,7 +311,7 @@
       align-items: center;
       justify-content: center;
       padding: 1rem;
-      background: rgba(6, 9, 8, 0.76);
+      background: rgba(5, 8, 7, 0.76);
       backdrop-filter: blur(6px);
     }
 
@@ -200,17 +320,17 @@
       max-width: 680px;
       max-height: 92vh;
       overflow-y: auto;
-      background: rgba(14, 19, 16, 0.94);
-      border: 1px solid rgba(210, 238, 220, 0.36);
+      background: rgba(12, 17, 14, 0.95);
+      border: 1px solid rgba(210, 238, 220, 0.34);
       border-radius: 12px;
       color: #e6f4ea;
-      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.75);
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.8);
       text-shadow: none;
     }
 
     .tactical-btn {
-      background: linear-gradient(180deg, rgba(226, 246, 232, 0.16), rgba(180, 212, 192, 0.08));
-      border: 1px solid rgba(215, 242, 224, 0.45);
+      background: linear-gradient(180deg, rgba(226, 246, 232, 0.14), rgba(180, 212, 192, 0.06));
+      border: 1px solid rgba(215, 242, 224, 0.40);
       color: #effaf2;
       border-radius: 8px;
       padding: 0.65rem 1.15rem;
@@ -220,10 +340,15 @@
       transition: all 0.15s ease;
     }
 
-    .tactical-btn:hover {
-      background: rgba(226, 246, 232, 0.25);
+    .tactical-btn:hover:not(:disabled) {
+      background: rgba(226, 246, 232, 0.24);
       border-color: #ffffff;
       transform: translateY(-1px);
+    }
+
+    .tactical-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
     }
 
     .tactical-btn.primary {
@@ -233,8 +358,55 @@
       font-weight: 700;
     }
 
-    .tactical-btn.primary:hover {
+    .tactical-btn.primary:hover:not(:disabled) {
       background: linear-gradient(180deg, #effcf3, #bfe8cc);
+    }
+
+    .mode-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      text-align: left;
+      padding: 1.35rem;
+      border-radius: 10px;
+      border: 1px solid rgba(215, 242, 224, 0.32);
+      background: rgba(255, 255, 255, 0.04);
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+
+    .mode-card:hover {
+      border-color: #a7f3d0;
+      background: rgba(167, 243, 208, 0.10);
+      transform: translateY(-2px);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    }
+
+    .mode-card.arcade-card:hover {
+      border-color: #fcd34d;
+      background: rgba(251, 191, 36, 0.10);
+    }
+
+    .level-card {
+      text-align: left;
+      padding: 0.9rem 1rem;
+      border-radius: 9px;
+      border: 1px solid rgba(215, 242, 224, 0.28);
+      background: rgba(255, 255, 255, 0.04);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .level-card:hover:not(:disabled) {
+      border-color: #a7f3d0;
+      background: rgba(167, 243, 208, 0.12);
+      transform: translateY(-1px);
+    }
+
+    .level-card:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+      border-style: dashed;
     }
 
     .radio-line {
@@ -267,21 +439,9 @@
       animation: arcadePop 2.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
 
-    .hud-btn.arcade-on {
-      border-color: #ffd166;
-      color: #ffd166;
-      box-shadow: 0 0 12px rgba(255, 209, 102, 0.35);
-    }
-
-    body.bhot-mode .hud-btn.arcade-on {
-      border-color: #9a5b00;
-      color: #7c4700;
-      background: rgba(255, 224, 150, 0.85);
-    }
-
     .lb-tab {
       flex: 1;
-      padding: 0.58rem 0.9rem;
+      padding: 0.56rem 0.9rem;
       font-family: 'Share Tech Mono', monospace;
       font-size: 0.82rem;
       letter-spacing: 0.12em;
@@ -341,6 +501,18 @@
       transform: scale(0.94);
     }
 
+    @media (max-width: 720px) {
+      .wpn-card {
+        width: 176px;
+        padding: 0.36rem 0.45rem 0.44rem 0.42rem;
+        gap: 0.42rem;
+      }
+      .wpn-svg {
+        width: 40px;
+        height: 18px;
+      }
+    }
+
     @media (min-width: 960px) {
       .mobile-only { display: none !important; }
     }
@@ -353,72 +525,83 @@
   <!-- Dynamic Weapon Reticle Overlay Canvas -->
   <canvas id="reticle-canvas"></canvas>
 
+  <!-- Fade-to-Black Cutscene Curtain -->
+  <div id="cutscene-fade"></div>
+
+  <!-- Insertion Cutscene Telemetry Overlay -->
+  <div id="cutscene-hud" class="hud-layer hidden-ui">
+    <div class="fixed bottom-6 left-6 hud-panel px-4 py-2.5 text-xs">
+      <div class="text-emerald-300 font-bold tracking-[0.22em]" id="cutscene-title">SPECTRE 1-1 // INSERTION</div>
+      <div class="opacity-85 mt-0.5 tracking-wider" id="cutscene-sub">DESCENDING BELOW CLOUD DECK TO OPERATIONAL ORBIT...</div>
+    </div>
+    <div class="fixed bottom-6 right-6 hud-panel px-3 py-1.5 text-[11px] opacity-75 tracking-widest">
+      SPACE / CLICK TO SKIP
+    </div>
+  </div>
+
   <!-- Tactical FLIR HUD -->
   <div id="hud" class="hud-layer hidden-ui">
-    <!-- Top Bar: Compass, Mission Objective, Polarity & Controls -->
-    <div class="fixed top-2 left-2 right-2 flex flex-wrap items-start justify-between gap-2">
+    <!-- Top Bar: Minimal Sensor Telemetry, Compass/Objective, Squad & Pause -->
+    <div class="fixed top-2.5 left-3 right-3 flex items-start justify-between gap-2">
       <!-- Top-Left: Sensor Telemetry -->
-      <div class="hud-panel px-3 py-2 text-xs leading-tight min-w-[190px]">
+      <div class="hud-panel px-3 py-2 text-xs leading-tight min-w-[186px]">
         <div class="flex items-center justify-between gap-3 font-bold tracking-widest">
           <span id="hud-polarity">FLIR: WHOT</span>
           <span id="hud-zoom">FOV 34°</span>
         </div>
-        <div class="mt-1 opacity-85" id="hud-ao-label">AO: SYNTHETIC VALLEY</div>
-        <div class="opacity-80" id="hud-coords">37°13'46"N 080°25'20"W</div>
-        <div class="flex items-center gap-3 mt-1 opacity-80">
-          <span id="hud-alt">ALT 1420m ASL</span>
+        <div class="mt-1 opacity-85 truncate max-w-[200px]" id="hud-ao-label">AO: VALLEY OUTPOST</div>
+        <div class="opacity-75 text-[11px]" id="hud-coords">37°13'46"N 080°25'20"W</div>
+        <div class="flex items-center gap-3 mt-0.5 opacity-75 text-[11px]">
+          <span id="hud-alt">ALT 1420m</span>
           <span id="hud-slant">RNG 235m</span>
         </div>
       </div>
 
-      <!-- Top-Center: Compass Tape & Current Objective -->
-      <div class="flex flex-col items-center gap-1 flex-1 max-w-[440px] mx-auto">
-        <div class="hud-panel px-2 py-1 w-full max-w-[340px]">
-          <canvas id="compass-canvas" class="w-full h-7"></canvas>
+      <!-- Top-Center: Compass Tape & Objective -->
+      <div class="flex flex-col items-center gap-1 flex-1 max-w-[420px] mx-auto">
+        <div class="hud-panel px-2 py-1 w-full max-w-[330px]">
+          <canvas id="compass-canvas" class="w-full h-6"></canvas>
         </div>
         <div class="hud-panel px-3 py-1.5 text-center text-xs w-full">
           <div class="tracking-widest font-bold" id="hud-phase">PHASE 1/3 — ADVANCE TO CROSSROADS</div>
-          <div class="opacity-85 mt-0.5" id="hud-obj-detail">Escort Alpha Team (blinking IR strobes) to Objective Alpha</div>
-          <div class="w-full h-1.5 bg-black/40 rounded overflow-hidden mt-1.5">
+          <div class="opacity-80 mt-0.5 text-[11px]" id="hud-obj-detail">Escort Alpha Team (blinking IR strobes) to Objective Alpha</div>
+          <div class="w-full h-1 bg-black/40 rounded overflow-hidden mt-1.5">
             <div id="hud-progress-bar" class="h-full bg-current transition-all duration-300" style="width: 0%"></div>
           </div>
         </div>
       </div>
 
-      <!-- Top-Right: Squad Status & Action Buttons -->
+      <!-- Top-Right: Squad Status, Minimal Controls, Arcade Score & Sandbox Panel -->
       <div class="flex flex-col items-end gap-1.5">
-        <div class="hud-panel px-3 py-2 text-xs text-right min-w-[190px]">
+        <div class="flex items-center gap-1.5">
+          <button id="btn-set-wp" class="hud-btn" title="Order Alpha Team to Crosshair [E / Middle-Click]">WP [E]</button>
+          <button id="btn-auto-obj" class="hud-btn hidden-ui" title="Resume Objective [R]">AUTO [R]</button>
+          <button id="btn-pause" class="hud-btn" title="Pause [Esc / P]">PAUSE [P]</button>
+        </div>
+
+        <div class="hud-panel px-3 py-2 text-xs text-right min-w-[186px]">
           <div class="flex items-center justify-between gap-3">
-            <span class="opacity-80">ALPHA SQUAD</span>
+            <span class="opacity-75">ALPHA SQUAD</span>
             <span id="hud-squad-count" class="font-bold">4/4 OK</span>
           </div>
           <div class="flex items-center justify-between gap-3 mt-0.5">
-            <span class="opacity-80">HOSTILES KIA</span>
+            <span class="opacity-75">HOSTILES KIA</span>
             <span id="hud-kills" class="font-bold">0</span>
           </div>
           <div class="flex items-center justify-between gap-3 mt-0.5">
-            <span class="opacity-80">VEHICLES</span>
+            <span class="opacity-75">VEHICLES</span>
             <span id="hud-veh-kills" class="font-bold">0</span>
           </div>
         </div>
-        <div class="flex flex-wrap justify-end gap-1.5">
-          <button id="btn-set-wp" class="hud-btn" title="Order Alpha Team to Crosshair [E / Middle-Click]">SET WP [E]</button>
-          <button id="btn-auto-obj" class="hud-btn active" title="Resume Active Phase Objective [R]">AUTO OBJ [R]</button>
-          <button id="btn-arcade" class="hud-btn" title="Toggle Arcade Mode [X]">ARCADE: OFF [X]</button>
-          <button id="btn-leaderboard" class="hud-btn" title="Open Personal & Online Leaderboard [L]">RANKS [L]</button>
-          <button id="btn-polarity" class="hud-btn" title="Toggle WHOT/BHOT [Tab / Right-Click]">WHOT/BHOT [TAB]</button>
-          <button id="btn-realmap" class="hud-btn" title="Load Real-World 3D Map [G]">REAL MAP [G]</button>
-          <button id="btn-inspector" class="hud-btn" title="3D Model Recon Inspector [M]">RECON [M]</button>
-          <button id="btn-pause" class="hud-btn" title="Pause [Esc / P]">PAUSE [P]</button>
-        </div>
-        <!-- Arcade Score & Streak Panel (visible only when Arcade Mode is ON) -->
-        <div id="arcade-hud" class="hud-panel px-3 py-1.5 text-xs text-right min-w-[205px] hidden-ui">
+
+        <!-- Arcade Score & Active Power-Ups (visible in Arcade / Sandbox) -->
+        <div id="arcade-hud" class="hud-panel px-3 py-1.5 text-xs text-right min-w-[196px] hidden-ui">
           <div class="flex items-center justify-between gap-3">
-            <span class="opacity-80">SCORE</span>
+            <span class="opacity-75">SCORE</span>
             <span id="arcade-score" class="font-bold tracking-wider">0</span>
           </div>
           <div class="flex items-center justify-between gap-3 mt-0.5">
-            <span class="opacity-80">STREAK / MULT</span>
+            <span class="opacity-75">STREAK / MULT</span>
             <span id="arcade-streak" class="font-bold">0 // x1.0</span>
           </div>
           <div id="arcade-powerups" class="mt-1.5 pt-1.5 border-t border-current/20 space-y-1 text-[11px]">
@@ -430,68 +613,158 @@
               <span>⚡ OVERDRIVE</span>
               <span id="pu-time-overdrive">0.0s</span>
             </div>
-            <div id="pu-row-nuke" class="flex items-center justify-between gap-2 opacity-85">
-              <span>☢ NUKES [4]</span>
+            <div id="pu-row-infammo" class="hidden-ui flex items-center justify-between gap-2 text-emerald-300 font-bold">
+              <span>∞ INF AMMO</span>
+              <span id="pu-time-infammo">0.0s</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 opacity-85">
+              <span>✦ SWARM [4]</span>
+              <span id="pu-count-swarm" class="font-bold">0 / 15</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 opacity-85">
+              <span>☢ NUKES [5]</span>
               <span id="pu-count-nuke" class="font-bold">0 / 3</span>
             </div>
-            <div id="pu-row-swarm" class="flex items-center justify-between gap-2 opacity-85">
-              <span>✦ SWARM [5]</span>
-              <span id="pu-count-swarm" class="font-bold">0 / 3</span>
-            </div>
+          </div>
+        </div>
+
+        <!-- Sandbox Persistent Power-Up Control Panel (visible ONLY in Sandbox Mode) -->
+        <div id="sandbox-panel" class="hud-panel p-2.5 text-xs min-w-[196px] hidden-ui">
+          <div class="text-[10px] tracking-[0.2em] text-emerald-300 font-bold mb-1.5 flex items-center justify-between">
+            <span>SANDBOX OVERRIDES</span>
+            <span class="opacity-70">∞</span>
+          </div>
+          <div class="space-y-1.5">
+            <button id="sb-toggle-infammo" class="sb-btn sb-on" data-sb-key="infiniteAmmo">
+              <span>∞ INFINITE AMMO</span><span>ON</span>
+            </button>
+            <button id="sb-toggle-spread" class="sb-btn" data-sb-key="zeroSpread">
+              <span>◎ DEADEYE (0°)</span><span>OFF</span>
+            </button>
+            <button id="sb-toggle-overdrive" class="sb-btn" data-sb-key="noCooldown">
+              <span>⚡ OVERDRIVE</span><span>OFF</span>
+            </button>
+          </div>
+          <div class="grid grid-cols-2 gap-1.5 mt-2 pt-2 border-t border-white/15">
+            <button id="sb-spawn-wave" class="hud-btn py-1 px-1.5 text-[10px]">+WAVE</button>
+            <button id="sb-spawn-crate" class="hud-btn py-1 px-1.5 text-[10px]">+CRATE</button>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- Arcade Multikill / Streak / Trick Callout Banner -->
-    <div id="arcade-callout" class="fixed top-28 sm:top-32 left-1/2 -translate-x-1/2 pointer-events-none text-center hidden-ui z-20 max-w-[94vw]">
-      <div id="arcade-callout-title" class="px-7 py-2.5 rounded-xl border-2 border-amber-300/90 bg-black/85 text-amber-200 text-2xl sm:text-4xl md:text-5xl font-bold tracking-[0.16em] shadow-2xl whitespace-nowrap">
-        TRIPLE KILL!
-      </div>
-      <div id="arcade-callout-sub" class="inline-block mt-2 px-4 py-1 rounded-md bg-black/80 border border-emerald-300/40 text-sm sm:text-lg tracking-[0.18em] text-emerald-200 font-bold shadow-lg">
-        +450 PTS // COMBO x2.0
+    <!-- Helldivers 2-Style Left-Side Weapon List -->
+    <div id="weapon-rail" class="fixed left-3 top-1/2 -translate-y-1/2 flex flex-col gap-2 z-15">
+      <!-- Slot 1: 105mm M102 Howitzer -->
+      <button id="btn-wpn-0" class="wpn-card active" data-wpn="0">
+        <span class="wpn-key">1</span>
+        <svg class="wpn-svg" viewBox="0 0 64 24" aria-hidden="true">
+          <path d="M4 15 H20 V9 H60 V13 H22 L18 17 H8 Z" />
+          <path d="M56 8 V14 M11 17 L7 21 M17 17 L21 21 M22 13 H40" />
+          <circle cx="14" cy="19" r="2.2" />
+        </svg>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-bold tracking-wider truncate">105MM HOWITZER</div>
+          <div id="wpn-meta-0" class="text-[10px] opacity-75 truncate">READY</div>
+        </div>
+        <div class="wpn-progress-track"><div id="wpn-bar-0" class="wpn-progress-fill"></div></div>
+      </button>
+
+      <!-- Slot 2: 40mm L/60 Bofors -->
+      <button id="btn-wpn-1" class="wpn-card" data-wpn="1">
+        <span class="wpn-key">2</span>
+        <svg class="wpn-svg" viewBox="0 0 64 24" aria-hidden="true">
+          <path d="M6 14 H24 V10 H55 L60 8 V14 L55 12 H24 V16 H12 Z" />
+          <path d="M16 10 V4 H22 V10 M18 6 H20" />
+          <path d="M10 16 L8 20 H22 L20 16" />
+        </svg>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-bold tracking-wider truncate">40MM BOFORS</div>
+          <div id="wpn-meta-1" class="text-[10px] opacity-75 truncate">READY</div>
+        </div>
+        <div class="wpn-progress-track"><div id="wpn-bar-1" class="wpn-progress-fill"></div></div>
+      </button>
+
+      <!-- Slot 3: 25mm GAU-12 Gatling -->
+      <button id="btn-wpn-2" class="wpn-card" data-wpn="2">
+        <span class="wpn-key">3</span>
+        <svg class="wpn-svg" viewBox="0 0 64 24" aria-hidden="true">
+          <rect x="6" y="7" width="18" height="10" rx="2" />
+          <path d="M24 9 H59 M24 12 H61 M24 15 H59" />
+          <path d="M36 7.5 V16.5 M52 7.5 V16.5 M10 17 L8 21 H20 L18 17" />
+        </svg>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-bold tracking-wider truncate">25MM GATLING</div>
+          <div id="wpn-meta-2" class="text-[10px] opacity-75 truncate">READY • COOL</div>
+        </div>
+        <div class="wpn-progress-track"><div id="wpn-bar-2" class="wpn-progress-fill"></div></div>
+      </button>
+
+      <!-- Slot 4 (Arcade): AGM-176 Missile Swarm -->
+      <button id="btn-wpn-3" class="wpn-card hidden-ui wpn-empty" data-wpn="3">
+        <span class="wpn-key">4</span>
+        <svg class="wpn-svg" viewBox="0 0 64 24" aria-hidden="true">
+          <rect x="5" y="6" width="18" height="12" rx="1.5" />
+          <path d="M23 7 H46 L52 5 L48 9 H23 M23 12 H55 L60 12 L55 14 H23 M23 17 H46 L52 19 L48 15 H23" />
+          <path d="M10 9 H18 M10 12 H18 M10 15 H18" />
+        </svg>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-bold tracking-wider truncate">MISSILE SWARM</div>
+          <div id="wpn-meta-3" class="text-[10px] opacity-75 truncate">0 / 15</div>
+        </div>
+        <div class="wpn-progress-track"><div id="wpn-bar-3" class="wpn-progress-fill" style="background:#c084fc"></div></div>
+      </button>
+
+      <!-- Slot 5 (Arcade): B61 Tactical Nuke -->
+      <button id="btn-wpn-4" class="wpn-card hidden-ui wpn-empty" data-wpn="4">
+        <span class="wpn-key">5</span>
+        <svg class="wpn-svg" viewBox="0 0 64 24" aria-hidden="true">
+          <path d="M10 8 L17 10 H44 C52 10 58 11 60 12 C58 13 52 14 44 14 H17 L10 16 Z" />
+          <path d="M8 5 L17 9 M8 19 L17 15 M32 10 V14 M42 10 V14" />
+        </svg>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-bold tracking-wider truncate">B61 TAC NUKE</div>
+          <div id="wpn-meta-4" class="text-[10px] opacity-75 truncate">0 / 3</div>
+        </div>
+        <div class="wpn-progress-track"><div id="wpn-bar-4" class="wpn-progress-fill" style="background:#fb923c"></div></div>
+      </button>
+    </div>
+
+    <!-- Arcade Multikill / Streak / Trick Callout Banner (Horizontally Centered Flex Wrapper!) -->
+    <div id="arcade-callout" class="fixed top-24 sm:top-28 inset-x-0 flex justify-center pointer-events-none hidden-ui z-20 px-4">
+      <div id="arcade-callout-inner" class="flex flex-col items-center text-center max-w-[94vw]">
+        <div id="arcade-callout-title" class="px-7 py-2.5 rounded-xl border-2 border-amber-300/90 bg-black/85 text-amber-200 text-2xl sm:text-4xl md:text-5xl font-bold tracking-[0.16em] shadow-2xl whitespace-nowrap">
+          TRIPLE KILL!
+        </div>
+        <div id="arcade-callout-sub" class="inline-block mt-2 px-4 py-1 rounded-md bg-black/80 border border-emerald-300/40 text-sm sm:text-lg tracking-[0.18em] text-emerald-200 font-bold shadow-lg">
+          +450 PTS // COMBO x2.0
+        </div>
       </div>
     </div>
 
-    <!-- Danger Close / Warning Banner -->
-    <div id="danger-banner" class="fixed top-28 left-1/2 -translate-x-1/2 hidden-ui">
-      <div class="px-4 py-1.5 rounded border border-red-400 bg-red-950/80 text-red-100 text-xs tracking-widest font-bold pulse-warn">
+    <!-- Danger Close Warning Banner -->
+    <div id="danger-banner" class="fixed top-24 inset-x-0 flex justify-center pointer-events-none hidden-ui z-19">
+      <div class="px-4 py-1.5 rounded border border-red-400 bg-red-950/85 text-red-100 text-xs tracking-widest font-bold pulse-warn">
         ⚠ DANGER CLOSE — FRIENDLY IR STROBES IN BLAST ZONE ⚠
       </div>
     </div>
 
-    <!-- Bottom-Left: Radio Chatter Feed -->
-    <div class="fixed bottom-24 sm:bottom-4 left-2 w-[270px] sm:w-[340px] max-w-[calc(100vw-1rem)]">
-      <div class="hud-panel p-2.5 text-xs">
-        <div class="flex items-center justify-between opacity-75 border-b border-current/20 pb-1 mb-1.5">
+    <!-- Bottom-Left: Compact Radio Chatter Feed -->
+    <div class="fixed bottom-3 left-3 w-[280px] sm:w-[330px] max-w-[calc(100vw-1.5rem)]">
+      <div class="hud-panel p-2 text-xs">
+        <div class="flex items-center justify-between opacity-70 border-b border-current/20 pb-1 mb-1 text-[10px]">
           <span>UHF GUARD // 243.0 MHz</span>
           <span id="hud-audio-status">AUDIO ON</span>
         </div>
-        <div id="radio-log" class="space-y-1 max-h-28 overflow-hidden"></div>
+        <div id="radio-log" class="space-y-0.5 max-h-20 overflow-hidden text-[11px]"></div>
       </div>
     </div>
 
-    <!-- Bottom-Center: Weapon Selector & Reload/Heat Telemetry -->
-    <div class="fixed bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
-      <div id="weapon-status-line" class="hud-panel px-3 py-1 text-xs tracking-wider">
-        105MM M102 HOWITZER — READY
-      </div>
-      <div class="flex flex-wrap justify-center items-center gap-2">
-        <button id="btn-wpn-0" class="hud-btn active" data-wpn="0">1: 105MM</button>
-        <button id="btn-wpn-1" class="hud-btn" data-wpn="1">2: 40MM</button>
-        <button id="btn-wpn-2" class="hud-btn" data-wpn="2">3: 25MM</button>
-        <button id="btn-wpn-3" class="hud-btn hidden-ui nuke-empty" data-wpn="3">4: NUKE [0/3]</button>
-        <button id="btn-wpn-4" class="hud-btn hidden-ui nuke-empty" data-wpn="4">5: SWARM [0/3]</button>
-      </div>
-    </div>
-
-    <!-- Bottom-Right: Control Hint -->
-    <div class="fixed bottom-4 right-2 hidden md:block">
-      <div class="hud-panel px-3 py-2 text-[11px] leading-relaxed opacity-85">
-        <div><span class="font-bold">MOUSE / WASD</span> Slew Optics &nbsp;|&nbsp; <span class="font-bold">LMB / SPACE</span> Fire</div>
-        <div><span class="font-bold">1-5 / F / WHEEL</span> Weapon &nbsp;|&nbsp; <span class="font-bold">TAB / RMB</span> WHOT/BHOT</div>
-        <div><span class="font-bold">E / MMB</span> Squad Waypoint &nbsp;|&nbsp; <span class="font-bold">R</span> Auto Objective</div>
-        <div><span class="font-bold">X</span> Arcade &nbsp;|&nbsp; <span class="font-bold">L</span> Ranks &nbsp;|&nbsp; <span class="font-bold">G</span> Real Map &nbsp;|&nbsp; <span class="font-bold">M</span> Recon &nbsp;|&nbsp; <span class="font-bold">P</span> Pause</div>
+    <!-- Bottom-Right: Minimal Keybind Hint -->
+    <div class="fixed bottom-3 right-3 hidden md:block">
+      <div class="hud-panel px-2.5 py-1.5 text-[10px] leading-relaxed opacity-75">
+        <div><span class="font-bold">LMB / SPACE</span> Fire &nbsp;•&nbsp; <span class="font-bold">1-5 / WHEEL</span> Weapons &nbsp;•&nbsp; <span class="font-bold">TAB / RMB</span> WHOT/BHOT</div>
+        <div><span class="font-bold">WASD / MOUSE</span> Slew &nbsp;•&nbsp; <span class="font-bold">E</span> Waypoint &nbsp;•&nbsp; <span class="font-bold">P</span> Pause</div>
       </div>
     </div>
   </div>
@@ -512,7 +785,7 @@
       </div>
       <div class="flex items-center gap-2">
         <button id="insp-polarity" class="hud-btn">WHOT/BHOT [TAB]</button>
-        <button id="insp-close" class="hud-btn active">RETURN TO MISSION [M]</button>
+        <button id="insp-close" class="hud-btn active">BACK [ESC]</button>
       </div>
     </div>
 
@@ -531,128 +804,284 @@
     </div>
   </div>
 
-  <!-- Briefing Modal -->
-  <div id="modal-briefing" class="modal-backdrop">
-    <div class="modal-card p-6 sm:p-7">
+  <!-- =================================================================
+       1. MAIN MENU MODAL (SHOWN ON LOAD)
+       ================================================================= -->
+  <div id="modal-main-menu" class="modal-backdrop">
+    <div class="modal-card p-7 sm:p-8 max-w-md text-center">
+      <div class="text-[11px] tracking-[0.26em] text-emerald-300/90">CALLSIGN: SPECTRE 1-1 // AN/AAQ-26 FLIR</div>
+      <h1 class="text-3xl sm:text-4xl font-bold tracking-[0.12em] mt-1.5">AC-130H OVERWATCH</h1>
+      <div id="menu-version-tag" class="text-[11px] opacity-55 tracking-[0.2em] mt-1">RELEASE v0.5.0</div>
+
+      <div class="flex flex-col gap-3 mt-7">
+        <button id="btn-menu-new-game" class="tactical-btn primary py-3 text-base tracking-[0.16em]">NEW GAME</button>
+        <button id="btn-menu-sandbox" class="tactical-btn py-3 text-sm tracking-[0.14em]">SANDBOX</button>
+        <button id="btn-menu-settings" class="tactical-btn py-2.5 text-sm tracking-[0.14em]">SETTINGS</button>
+        <button id="btn-menu-leaderboard" class="tactical-btn py-2 text-xs tracking-[0.14em] opacity-85">LEADERBOARD</button>
+      </div>
+
+      <!-- Google Sign-In Section for High Scores -->
+      <div class="mt-6 pt-5 border-t border-white/15">
+        <div id="menu-google-signed-out" class="flex flex-col items-center gap-2.5">
+          <div id="menu-google-btn-slot" class="min-h-[40px] flex items-center justify-center"></div>
+          <p id="menu-google-hint" class="text-xs opacity-75 font-sans leading-relaxed max-w-xs">
+            Sign in with Google to save verified high scores under your name and compete on the Online Leaderboard.
+          </p>
+        </div>
+
+        <div id="menu-google-signed-in" class="hidden-ui flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-emerald-500/10 border border-emerald-400/30 text-left">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <img id="menu-user-avatar" src="" alt="" class="w-8 h-8 rounded-full border border-emerald-300/60 hidden-ui" />
+            <div class="min-w-0">
+              <div class="text-[10px] tracking-widest text-emerald-300/85">SIGNED IN FOR HIGH SCORES</div>
+              <div id="menu-user-name" class="text-sm font-bold text-white truncate"></div>
+            </div>
+          </div>
+          <button id="btn-menu-signout" class="tactical-btn py-1 px-2.5 text-[11px] shrink-0">SIGN OUT</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =================================================================
+       2. MODE SELECT MODAL (NEW GAME -> REALISTIC OR ARCADE)
+       ================================================================= -->
+  <div id="modal-mode-select" class="modal-backdrop hidden-ui">
+    <div class="modal-card p-6 sm:p-7 max-w-2xl">
       <div class="flex items-center justify-between border-b border-white/15 pb-3">
         <div>
-          <div class="text-xs tracking-[0.22em] text-emerald-300/90">CALLSIGN: SPECTRE 1-1 // AN/AAQ-26 FLIR</div>
-          <h1 class="text-2xl sm:text-3xl font-bold tracking-wider mt-1">AC-130H FLIR OVERWATCH</h1>
+          <div class="text-xs tracking-[0.22em] text-emerald-300">NEW GAME // STEP 1 OF 2</div>
+          <h2 class="text-2xl font-bold tracking-wider mt-0.5">SELECT GAME MODE</h2>
         </div>
-        <div class="text-right text-xs opacity-75">
-          <div>ORBIT ALT: 140m AGL</div>
-          <div id="brief-ao-badge" class="text-emerald-300 font-bold mt-0.5">AO: SYNTHETIC VALLEY</div>
-        </div>
+        <button id="btn-mode-back" class="tactical-btn py-1.5 px-3 text-xs">← BACK</button>
       </div>
 
-      <p class="mt-4 text-sm leading-relaxed opacity-90 font-sans">
-        Provide close air support for <strong>Alpha Team</strong> (4 operators identified by pulsing <strong>IR Helmet Strobes</strong>).
-        Clear enemy infantry, RPG teams, 4x4 technicals, and 6x6 troop trucks across three phases until <strong>Dustoff 2-1 (UH-60 Black Hawk)</strong> completes extraction.
-      </p>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-5">
+        <button id="btn-mode-realistic" class="mode-card">
+          <div>
+            <div class="text-[11px] tracking-[0.2em] text-emerald-300 font-bold">AUTHENTIC CAS</div>
+            <div class="text-2xl font-bold tracking-wider mt-1">REALISTIC</div>
+            <p class="text-xs opacity-80 font-sans leading-relaxed mt-2.5">
+              Authentic close air support with grounded explosion physics, 105mm/40mm/25mm reload and barrel-heat discipline, and strict friendly IR strobe identification.
+            </p>
+          </div>
+          <div class="mt-4 pt-3 border-t border-white/10 text-[11px] text-emerald-200 tracking-wider">
+            SELECT REALISTIC →
+          </div>
+        </button>
 
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-4 text-xs">
-        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
-          <div class="font-bold text-emerald-200">1: 105MM HOWITZER</div>
-          <div class="opacity-75 mt-1">Wide 34° FOV, 3.8s reload, massive thermal blast &amp; smoke plume.</div>
-        </div>
-        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
-          <div class="font-bold text-emerald-200">2: 40MM BOFORS</div>
-          <div class="opacity-75 mt-1">Medium 22° FOV, rhythmic HE shells. Ideal for vehicles &amp; squads.</div>
-        </div>
-        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
-          <div class="font-bold text-emerald-200">3: 25MM GATLING</div>
-          <div class="opacity-75 mt-1">Tight 13° FOV, rapid precision bursts. Watch barrel heat gauge.</div>
-        </div>
-      </div>
-
-      <div class="mt-4 p-3 rounded-lg bg-amber-500/10 border border-amber-400/30 text-xs text-amber-100">
-        <strong>PID RULE:</strong> Do <u>not</u> fire on blinking IR strobes. Hostiles lack IR strobes and move toward Alpha Team or fire from cover. Press <strong>TAB</strong> or <strong>Right-Click</strong> anytime to swap between <strong>WHOT</strong> (White-Hot) and <strong>BHOT</strong> (Black-Hot).
-      </div>
-
-      <div class="flex flex-wrap items-center justify-between gap-2.5 mt-6">
-        <div class="flex flex-wrap gap-2">
-          <button id="btn-brief-arcade" class="tactical-btn">MODE: REALISTIC [X]</button>
-          <button id="btn-brief-leaderboard" class="tactical-btn">LEADERBOARD [L]</button>
-          <button id="btn-brief-realmap" class="tactical-btn">REAL-WORLD 3D MAP [G]</button>
-          <button id="btn-brief-inspector" class="tactical-btn">MODEL INSPECTOR [M]</button>
-        </div>
-        <button id="btn-start-mission" class="tactical-btn primary">ENGAGE FLIR OPTICS</button>
+        <button id="btn-mode-arcade" class="mode-card arcade-card">
+          <div>
+            <div class="text-[11px] tracking-[0.2em] text-amber-300 font-bold">HIGH-SCORE MAYHEM</div>
+            <div class="text-2xl font-bold tracking-wider text-amber-100 mt-1">ARCADE</div>
+            <p class="text-xs opacity-80 font-sans leading-relaxed mt-2.5">
+              Combo multipliers, shootable power-up crates (Deadeye, Overdrive, Infinite Ammo), ballistic corpse launches &amp; Air Combos, homing Missile Swarms [4], and B61 Tactical Nukes [5].
+            </p>
+          </div>
+          <div class="mt-4 pt-3 border-t border-white/10 text-[11px] text-amber-200 tracking-wider">
+            SELECT ARCADE →
+          </div>
+        </button>
       </div>
     </div>
   </div>
 
-  <!-- Pause Modal -->
+  <!-- =================================================================
+       3. LEVEL SELECT MODAL (UNLOCKABLE CUSTOM LEVELS + REAL-WORLD AO)
+       ================================================================= -->
+  <div id="modal-level-select" class="modal-backdrop hidden-ui">
+    <div class="modal-card p-6 sm:p-7 max-w-3xl">
+      <div class="flex items-center justify-between border-b border-white/15 pb-3">
+        <div>
+          <div id="level-select-step" class="text-xs tracking-[0.22em] text-emerald-300">NEW GAME // STEP 2 OF 2</div>
+          <h2 class="text-2xl font-bold tracking-wider mt-0.5">SELECT AREA OF OPERATIONS</h2>
+        </div>
+        <div class="flex items-center gap-2">
+          <span id="level-mode-badge" class="px-2.5 py-1 rounded text-[11px] font-bold tracking-widest bg-emerald-500/20 border border-emerald-400/40 text-emerald-200">REALISTIC</span>
+          <button id="btn-level-back" class="tactical-btn py-1.5 px-3 text-xs">← BACK</button>
+        </div>
+      </div>
+
+      <!-- Custom Campaign Levels Grid -->
+      <div class="mt-4">
+        <div class="flex items-center justify-between text-xs opacity-75 mb-2">
+          <span class="tracking-widest">CAMPAIGN OPERATIONS</span>
+          <span id="level-unlock-hint" class="text-[11px] text-emerald-300/90">Beat each operation to unlock the next</span>
+        </div>
+        <div id="level-select-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5"></div>
+      </div>
+
+      <!-- Custom Real-World 3D Location Section -->
+      <div class="mt-5 pt-4 border-t border-white/15">
+        <div class="text-xs tracking-widest text-emerald-300 font-bold mb-1">CUSTOM REAL-WORLD LOCATION (3D OSM + ELEVATION)</div>
+        <p class="text-[11px] opacity-70 font-sans mb-2.5">
+          Enter any city, landmark, or coordinates (lat, lon) to stream live 3D buildings, streets, and terrain — or pick a tactical preset.
+        </p>
+
+        <div class="flex flex-col sm:flex-row gap-2">
+          <input
+            id="realmap-input"
+            type="text"
+            placeholder="City, landmark, or lat, lon (e.g. 37.2296, -80.4222)"
+            class="flex-1 px-3 py-2 rounded-lg bg-black/55 border border-white/25 text-xs text-white placeholder-white/40 focus:outline-none focus:border-emerald-300"
+          />
+          <button id="btn-realmap-search" class="tactical-btn primary py-2 px-4 text-xs whitespace-nowrap">DEPLOY REAL AO</button>
+        </div>
+
+        <div class="flex flex-wrap gap-1.5 mt-2.5">
+          <button class="tactical-btn py-1 px-2.5 text-[11px] preset-ao-btn" data-lat="37.2296" data-lon="-80.4222" data-name="Blacksburg VA — Drillfield">BLACKSBURG DRILLFIELD</button>
+          <button class="tactical-btn py-1 px-2.5 text-[11px] preset-ao-btn" data-lat="51.4063" data-lon="30.0570" data-name="Pripyat — Central Square">PRIPYAT</button>
+          <button class="tactical-btn py-1 px-2.5 text-[11px] preset-ao-btn" data-lat="34.9461" data-lon="69.2650" data-name="Bagram Valley Outskirts">BAGRAM VALLEY</button>
+          <button class="tactical-btn py-1 px-2.5 text-[11px] preset-ao-btn" data-lat="33.3500" data-lon="43.7833" data-name="Fallujah Crossroads">FALLUJAH</button>
+          <button class="tactical-btn py-1 px-2.5 text-[11px] preset-ao-btn" data-lat="46.0207" data-lon="7.7491" data-name="Zermatt Alpine Valley">ZERMATT ALPS</button>
+        </div>
+
+        <!-- Loading Progress & Status -->
+        <div id="realmap-status-box" class="mt-3 p-3 rounded-lg bg-black/50 border border-white/15 text-xs hidden-ui">
+          <div class="flex items-center justify-between">
+            <span id="realmap-status-text">Initializing geospatial stream...</span>
+            <span id="realmap-status-pct" class="font-bold text-emerald-300">0%</span>
+          </div>
+          <div class="w-full h-1.5 bg-white/10 rounded overflow-hidden mt-2">
+            <div id="realmap-status-bar" class="h-full bg-emerald-300 transition-all duration-200" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =================================================================
+       4. SETTINGS MODAL
+       ================================================================= -->
+  <div id="modal-settings" class="modal-backdrop hidden-ui">
+    <div class="modal-card p-6 max-w-lg">
+      <div class="flex items-center justify-between border-b border-white/15 pb-3">
+        <div>
+          <div class="text-xs tracking-[0.2em] text-emerald-300">SYSTEM CONFIGURATION</div>
+          <h2 class="text-xl font-bold tracking-wider mt-0.5">SETTINGS</h2>
+        </div>
+        <button id="btn-settings-close" class="tactical-btn py-1 px-3 text-xs">CLOSE</button>
+      </div>
+
+      <div class="space-y-3.5 mt-4 text-xs">
+        <div class="flex items-center justify-between p-3 rounded-lg bg-white/5 border border-white/10">
+          <div>
+            <div class="font-bold tracking-wider">AUDIO</div>
+            <div class="opacity-65 font-sans mt-0.5">Weapons, explosions, turboprop cabin &amp; radio audio</div>
+          </div>
+          <button id="btn-set-audio" class="tactical-btn py-1.5 px-3.5 text-xs">AUDIO: ON</button>
+        </div>
+
+        <div class="flex items-center justify-between p-3 rounded-lg bg-white/5 border border-white/10">
+          <div>
+            <div class="font-bold tracking-wider">FLIR POLARITY</div>
+            <div class="opacity-65 font-sans mt-0.5">White-Hot (WHOT) or Black-Hot (BHOT) thermal palette</div>
+          </div>
+          <button id="btn-set-polarity" class="tactical-btn py-1.5 px-3.5 text-xs">WHOT</button>
+        </div>
+
+        <div class="flex items-center justify-between gap-3 p-3 rounded-lg bg-white/5 border border-white/10">
+          <div>
+            <div class="font-bold tracking-wider">PERSONAL CALLSIGN</div>
+            <div class="opacity-65 font-sans mt-0.5">Used on Personal Leaderboard when not signed into Google</div>
+          </div>
+          <input id="set-callsign-input" type="text" maxlength="24" class="w-36 px-2.5 py-1.5 rounded bg-black/60 border border-white/25 text-xs text-white focus:outline-none focus:border-emerald-300" />
+        </div>
+
+        <div class="flex items-center justify-between p-3 rounded-lg bg-white/5 border border-white/10">
+          <div>
+            <div class="font-bold tracking-wider">3D RECON MODEL INSPECTOR</div>
+            <div class="opacity-65 font-sans mt-0.5">Inspect thermal unit silhouettes in 360° FLIR viewer</div>
+          </div>
+          <button id="btn-set-inspector" class="tactical-btn py-1.5 px-3.5 text-xs">OPEN RECON</button>
+        </div>
+
+        <div class="flex items-center justify-between p-3 rounded-lg bg-white/5 border border-white/10">
+          <div>
+            <div class="font-bold tracking-wider">CAMPAIGN UNLOCKS</div>
+            <div id="set-unlock-status" class="opacity-65 font-sans mt-0.5">1 / 4 Operations Unlocked</div>
+          </div>
+          <button id="btn-set-reset-progress" class="tactical-btn py-1.5 px-3 text-xs opacity-85">RESET UNLOCKS</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =================================================================
+       5. PAUSE MODAL
+       ================================================================= -->
   <div id="modal-pause" class="modal-backdrop hidden-ui">
-    <div class="modal-card p-6 max-w-md text-center">
+    <div class="modal-card p-6 max-w-sm text-center">
       <div class="text-xs tracking-[0.2em] text-emerald-300/80">OPTICS HOLD — ORBIT FROZEN</div>
       <h2 class="text-2xl font-bold tracking-wider mt-1">MISSION PAUSED</h2>
-      <p class="text-xs opacity-75 mt-2 font-sans">Gunship orbit and thermal sensor telemetry are held in place.</p>
       <div class="flex flex-col gap-2.5 mt-6">
         <button id="btn-resume" class="tactical-btn primary">RESUME OVERWATCH</button>
-        <button id="btn-pause-arcade" class="tactical-btn">ARCADE MODE: OFF [X]</button>
-        <button id="btn-pause-leaderboard" class="tactical-btn">LEADERBOARD [L]</button>
-        <button id="btn-pause-realmap" class="tactical-btn">CHANGE AO / REAL-WORLD MAP [G]</button>
-        <button id="btn-pause-inspector" class="tactical-btn">MODEL INSPECTOR [M]</button>
-        <button id="btn-restart" class="tactical-btn">RESTART CURRENT AO</button>
+        <button id="btn-pause-end-endless" class="tactical-btn hidden-ui border-amber-300/60 text-amber-200">END ENDLESS &amp; SAVE SCORE</button>
+        <button id="btn-pause-settings" class="tactical-btn">SETTINGS</button>
+        <button id="btn-pause-leaderboard" class="tactical-btn">LEADERBOARD</button>
+        <button id="btn-restart" class="tactical-btn">RESTART MISSION</button>
+        <button id="btn-pause-menu" class="tactical-btn opacity-85">MAIN MENU</button>
       </div>
     </div>
   </div>
 
-  <!-- Mission Debrief Modal -->
-  <div id="modal-debrief" class="modal-backdrop hidden-ui">
-    <div class="modal-card p-6 max-w-lg">
-      <div id="debrief-tag" class="text-xs tracking-[0.2em] text-emerald-300">MISSION ACCOMPLISHED</div>
-      <h2 id="debrief-title" class="text-2xl font-bold tracking-wider mt-1">ALPHA TEAM EXTRACTED</h2>
-      <p id="debrief-reason" class="text-sm opacity-85 mt-2 font-sans"></p>
+  <!-- =================================================================
+       6. MISSION FAILED (GAME OVER) MODAL
+       ================================================================= -->
+  <div id="modal-gameover" class="modal-backdrop hidden-ui">
+    <div class="modal-card p-6 sm:p-7 max-w-md text-center border-red-400/45">
+      <div class="text-xs tracking-[0.24em] text-red-400 font-bold">MISSION FAILED</div>
+      <h2 class="text-2xl sm:text-3xl font-bold tracking-wider mt-1 text-red-100">OVERWATCH COMPROMISED</h2>
+      <p id="gameover-reason" class="text-sm opacity-85 mt-2 font-sans"></p>
 
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-5 text-center text-xs">
-        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
-          <div class="opacity-70">HOSTILES KIA</div>
-          <div id="stat-kills" class="text-xl font-bold mt-1">0</div>
+      <div class="grid grid-cols-3 gap-2 mt-5 text-center text-xs">
+        <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
+          <div class="opacity-65">HOSTILES KIA</div>
+          <div id="fail-stat-kills" class="text-lg font-bold mt-0.5">0</div>
         </div>
-        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
-          <div class="opacity-70">VEHICLES</div>
-          <div id="stat-veh" class="text-xl font-bold mt-1">0</div>
+        <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
+          <div class="opacity-65">VEHICLES</div>
+          <div id="fail-stat-veh" class="text-lg font-bold mt-0.5">0</div>
         </div>
-        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
-          <div class="opacity-70">ALPHA SURVIVED</div>
-          <div id="stat-squad" class="text-xl font-bold mt-1">4/4</div>
-        </div>
-        <div class="p-3 rounded-lg bg-white/5 border border-white/10">
-          <div class="opacity-70">ROUNDS FIRED</div>
-          <div id="stat-rounds" class="text-xl font-bold mt-1">0</div>
+        <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
+          <div class="opacity-65">SCORE</div>
+          <div id="fail-stat-score" class="text-lg font-bold text-amber-200 mt-0.5">0</div>
         </div>
       </div>
 
-      <div id="debrief-arcade-row" class="grid grid-cols-3 gap-2 mt-2.5 text-center text-xs">
-        <div class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-400/30">
-          <div class="opacity-75 text-amber-200">ARCADE SCORE</div>
-          <div id="stat-score" class="text-lg font-bold text-amber-200 mt-0.5">0</div>
-        </div>
-        <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
-          <div class="opacity-70">BEST STREAK</div>
-          <div id="stat-best-streak" class="text-lg font-bold mt-0.5">0</div>
-        </div>
-        <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
-          <div class="opacity-70">MAX LAUNCH ARC</div>
-          <div id="stat-best-launch" class="text-lg font-bold mt-0.5">0.0m</div>
-        </div>
-      </div>
-      <div id="debrief-save-note" class="mt-2.5 text-[11px] text-emerald-300/90 text-center"></div>
-
-      <div class="flex flex-wrap justify-end gap-2 mt-5">
-        <button id="btn-debrief-leaderboard" class="tactical-btn">LEADERBOARD [L]</button>
-        <button id="btn-debrief-submit-online" class="tactical-btn hidden-ui">SUBMIT ONLINE</button>
-        <button id="btn-debrief-realmap" class="tactical-btn">LOAD REAL-WORLD AO [G]</button>
-        <button id="btn-endless" class="tactical-btn">ENDLESS OVERWATCH</button>
-        <button id="btn-debrief-restart" class="tactical-btn primary">REPLAY MISSION</button>
+      <div class="flex flex-col sm:flex-row gap-2.5 mt-6">
+        <button id="btn-fail-restart" class="tactical-btn primary flex-1">RESTART MISSION</button>
+        <button id="btn-fail-menu" class="tactical-btn flex-1">MAIN MENU</button>
       </div>
     </div>
   </div>
 
-  <!-- Tabbed Personal & Online Leaderboard Modal -->
+  <!-- =================================================================
+       7. TABBED LEADERBOARD MODAL (ALSO AUTO-OPENED ON ROUND VICTORY!)
+       ================================================================= -->
   <div id="modal-leaderboard" class="modal-backdrop hidden-ui">
     <div class="modal-card p-5 sm:p-6 max-w-3xl">
+      <!-- Post-Run Banner Strip (auto-shown after winning Regulation or ending Endless) -->
+      <div id="lb-victory-banner" class="hidden-ui mb-4 p-4 rounded-xl bg-emerald-500/12 border border-emerald-400/45">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div id="lb-victory-tag" class="text-[11px] tracking-[0.22em] text-emerald-300 font-bold">MISSION ACCOMPLISHED // ROUND WON</div>
+            <div id="lb-victory-title" class="text-xl font-bold tracking-wider mt-0.5">ALPHA TEAM EXTRACTED</div>
+          </div>
+          <div id="lb-unlock-badge" class="hidden-ui px-2.5 py-1 rounded-md bg-amber-400/20 border border-amber-300/60 text-amber-200 text-[11px] font-bold tracking-wider">
+            ★ NEXT OPERATION UNLOCKED!
+          </div>
+        </div>
+        <div id="lb-victory-stats" class="mt-2 text-xs text-emerald-100/90 font-mono"></div>
+        <div id="lb-victory-save-note" class="mt-1 text-[11px] text-emerald-300"></div>
+        <div class="flex flex-wrap gap-2 mt-3.5">
+          <button id="btn-win-next-level" class="tactical-btn primary py-1.5 px-3.5 text-xs hidden-ui">NEXT OPERATION →</button>
+          <button id="btn-win-endless" class="tactical-btn py-1.5 px-3 text-xs">ENDLESS OVERWATCH</button>
+          <button id="btn-win-replay" class="tactical-btn py-1.5 px-3 text-xs">REPLAY</button>
+          <button id="btn-win-menu" class="tactical-btn py-1.5 px-3 text-xs">MAIN MENU</button>
+        </div>
+      </div>
+
       <div class="flex items-center justify-between border-b border-white/15 pb-3">
         <div>
           <div class="text-xs tracking-[0.2em] text-emerald-300">
@@ -660,11 +1089,11 @@
           </div>
           <h2 class="text-xl font-bold tracking-wider mt-0.5">OVERWATCH LEADERBOARD</h2>
         </div>
-        <button id="btn-lb-close" class="tactical-btn py-1 px-3 text-xs">CLOSE [L]</button>
+        <button id="btn-lb-close" class="tactical-btn py-1 px-3 text-xs">CLOSE</button>
       </div>
 
       <!-- Top Tabs: Personal vs Online -->
-      <div class="flex gap-2 mt-4">
+      <div class="flex gap-2 mt-3.5">
         <button id="lb-tab-personal" class="lb-tab active" data-lb-tab="personal">PERSONAL</button>
         <button id="lb-tab-online" class="lb-tab" data-lb-tab="online">ONLINE (GOOGLE)</button>
       </div>
@@ -724,7 +1153,7 @@
       <div id="lb-online-auth-bar" class="hidden-ui mt-3 p-3 rounded-lg bg-white/5 border border-white/15 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div id="lb-auth-signed-out" class="flex flex-wrap items-center gap-3">
           <div id="lb-google-btn-slot"></div>
-          <span id="lb-auth-hint" class="opacity-75 font-sans">Sign in with Google to submit verified scores to the Online Sheet.</span>
+          <span id="lb-auth-hint" class="opacity-75 font-sans">Sign in with Google to automatically save scores to the Online Leaderboard.</span>
         </div>
         <div id="lb-auth-signed-in" class="hidden-ui flex items-center justify-between w-full gap-3">
           <div class="flex items-center gap-2.5">
@@ -738,11 +1167,11 @@
         </div>
       </div>
 
-      <!-- Online Setup Drawer (shown if unconfigured or when SETUP clicked) -->
+      <!-- Online Setup Drawer -->
       <div id="lb-online-setup" class="hidden-ui mt-3 p-3.5 rounded-lg bg-black/55 border border-amber-400/35 text-xs space-y-2.5">
         <div class="font-bold text-amber-200 tracking-wider">FREE GOOGLE OAUTH + GOOGLE SHEETS SETUP ($0)</div>
         <p class="opacity-80 font-sans leading-relaxed">
-          Deploy the included <code>google-apps-script/Code.gs</code> to a free Google Sheet and create a free Google OAuth Client ID (see <code>docs/ONLINE_LEADERBOARD_SETUP.md</code>). Paste them into <code>src/constants.js</code> for production—or test them live here:
+          Deploy <code>google-apps-script/Code.gs</code> to a free Google Sheet and create a free Google OAuth Client ID (see <code>docs/ONLINE_LEADERBOARD_SETUP.md</code>).
         </p>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <input id="lb-cfg-client-id" type="text" placeholder="Google OAuth Client ID (*.apps.googleusercontent.com)" class="px-2.5 py-1.5 rounded bg-black/60 border border-white/25 text-xs text-white focus:outline-none focus:border-emerald-300" />
@@ -754,104 +1183,14 @@
         </div>
       </div>
 
-      <!-- Current Run Snapshot + One-Click Save / Submit Bar -->
-      <div id="lb-current-run-bar" class="mt-3 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-400/30 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div id="lb-current-run-summary" class="font-mono text-emerald-100">CURRENT RUN: 0 PTS • 0 KILLS</div>
-        <div class="flex items-center gap-1.5">
-          <button id="btn-lb-save-current" class="tactical-btn py-1 px-2.5 text-[11px]">SAVE PERSONAL</button>
-          <button id="btn-lb-submit-current" class="tactical-btn primary py-1 px-2.5 text-[11px]">SUBMIT ONLINE</button>
-        </div>
-      </div>
       <div id="lb-status-msg" class="mt-2 text-xs text-amber-200 hidden-ui"></div>
 
       <!-- Scores Table -->
       <div class="mt-3 max-h-[42vh] overflow-y-auto rounded-lg border border-white/15 bg-black/45">
         <table class="w-full text-left text-xs border-collapse">
-          <thead id="lb-table-head" class="sticky top-0 bg-[#101814] text-emerald-300/90 border-b border-white/15 text-[11px]">
-            <tr>
-              <th class="py-2 px-2.5">#</th>
-              <th class="py-2 px-2">PILOT</th>
-              <th class="py-2 px-2 text-right">SCORE</th>
-              <th class="py-2 px-2 text-right">KIA</th>
-              <th class="py-2 px-2 text-right">STRK</th>
-              <th class="py-2 px-2 text-right">MAX ARC</th>
-              <th class="py-2 px-2 hidden sm:table-cell">AO</th>
-              <th class="py-2 px-2 text-center">VER</th>
-              <th class="py-2 px-2.5 text-right hidden md:table-cell">DATE</th>
-            </tr>
-          </thead>
+          <thead id="lb-table-head" class="sticky top-0 bg-[#101814] text-emerald-300/90 border-b border-white/15 text-[11px]"></thead>
           <tbody id="lb-table-body" class="divide-y divide-white/10"></tbody>
         </table>
-      </div>
-    </div>
-  </div>
-
-  <!-- Real-World 3D Map & Topography Selector Modal -->
-  <div id="modal-realmap" class="modal-backdrop hidden-ui">
-    <div class="modal-card p-6">
-      <div class="flex items-center justify-between border-b border-white/15 pb-3">
-        <div>
-          <div class="text-xs tracking-[0.2em] text-emerald-300">LIVE GEOSPATIAL TOPOGRAPHY ENGINE</div>
-          <h2 class="text-xl font-bold tracking-wider mt-0.5">REAL-WORLD 3D AO LOADER</h2>
-        </div>
-        <button id="btn-realmap-close" class="tactical-btn py-1 px-3 text-xs">CLOSE</button>
-      </div>
-
-      <p class="text-xs opacity-80 mt-3 font-sans leading-relaxed">
-        Streams real 3D elevation from <strong>AWS Terrarium DEM</strong> and real buildings, roads, rivers, parks, and forests from <strong>OpenStreetMap (Overpass API)</strong> with zero API keys—then auto-generates Alpha Team's street route, elevated enemy ambush zones, vehicle corridors, and a flat Extraction LZ.
-      </p>
-
-      <!-- Search / Coordinate Input -->
-      <div class="mt-4 flex flex-col sm:flex-row gap-2">
-        <input
-          id="realmap-input"
-          type="text"
-          placeholder="City, landmark, or lat, lon (e.g. 37.2296, -80.4222)"
-          class="flex-1 px-3 py-2.5 rounded-lg bg-black/50 border border-white/25 text-sm text-white placeholder-white/40 focus:outline-none focus:border-emerald-300"
-        />
-        <button id="btn-realmap-search" class="tactical-btn primary whitespace-nowrap">LOAD AO</button>
-      </div>
-
-      <!-- Curated Tactical Presets -->
-      <div class="mt-4">
-        <div class="text-xs opacity-70 tracking-wider mb-2">CURATED TACTICAL PRESETS</div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-          <button class="tactical-btn text-left preset-ao-btn" data-preset="synthetic">
-            <div class="font-bold text-emerald-200">SYNTHETIC VALLEY (DEFAULT)</div>
-            <div class="opacity-70 mt-0.5">Built-in fortified village, bridge &amp; compound (instant offline)</div>
-          </button>
-          <button class="tactical-btn text-left preset-ao-btn" data-lat="37.2296" data-lon="-80.4222" data-name="Blacksburg VA — Drillfield">
-            <div class="font-bold text-emerald-200">BLACKSBURG VA — DRILLFIELD</div>
-            <div class="opacity-70 mt-0.5">Open central LZ surrounded by campus corridors &amp; stone buildings</div>
-          </button>
-          <button class="tactical-btn text-left preset-ao-btn" data-lat="51.4063" data-lon="30.0570" data-name="Pripyat — Central Square">
-            <div class="font-bold text-emerald-200">PRIPYAT — CENTRAL SQUARE</div>
-            <div class="opacity-70 mt-0.5">Iconic COD4-style Soviet apartment blocks &amp; open plaza</div>
-          </button>
-          <button class="tactical-btn text-left preset-ao-btn" data-lat="34.9461" data-lon="69.2650" data-name="Bagram Valley Outskirts">
-            <div class="font-bold text-emerald-200">BAGRAM VALLEY OUTSKIRTS</div>
-            <div class="opacity-70 mt-0.5">Rural compounds, irrigation channels &amp; mountain backdrop</div>
-          </button>
-          <button class="tactical-btn text-left preset-ao-btn" data-lat="33.3500" data-lon="43.7833" data-name="Fallujah Crossroads">
-            <div class="font-bold text-emerald-200">FALLUJAH CROSSROADS</div>
-            <div class="opacity-70 mt-0.5">Dense urban blocks, narrow streets &amp; main highway choke points</div>
-          </button>
-          <button class="tactical-btn text-left preset-ao-btn" data-lat="46.0207" data-lon="7.7491" data-name="Zermatt Alpine Valley">
-            <div class="font-bold text-emerald-200">ZERMATT ALPINE VALLEY</div>
-            <div class="opacity-70 mt-0.5">Steep 3D mountain walls, river canyon &amp; village street grid</div>
-          </button>
-        </div>
-      </div>
-
-      <!-- Loading Progress & Status -->
-      <div id="realmap-status-box" class="mt-4 p-3 rounded-lg bg-black/45 border border-white/15 text-xs hidden-ui">
-        <div class="flex items-center justify-between">
-          <span id="realmap-status-text">Initializing geospatial stream...</span>
-          <span id="realmap-status-pct" class="font-bold text-emerald-300">0%</span>
-        </div>
-        <div class="w-full h-1.5 bg-white/10 rounded overflow-hidden mt-2">
-          <div id="realmap-status-bar" class="h-full bg-emerald-300 transition-all duration-200" style="width: 0%"></div>
-        </div>
       </div>
     </div>
   </div>
