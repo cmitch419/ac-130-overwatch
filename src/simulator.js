@@ -42,6 +42,7 @@ export class AC130Simulator {
     this.victoryLeaderboardOpen = false;
     this.lastEndedVictory = false;
     this.onlineSubmittedThisRun = false;
+    this.endlessSavedThisRun = false;
     this.playTimeSec = 0;
     this.regulationSnapshot = null;
 
@@ -1123,6 +1124,7 @@ export class AC130Simulator {
     this.arcade.reset();
     this.lastEndedVictory = false;
     this.onlineSubmittedThisRun = false;
+    this.endlessSavedThisRun = false;
     this.playTimeSec = 0;
     this.regulationSnapshot = null;
     this.weaponIdx = 0;
@@ -7642,6 +7644,10 @@ export class AC130Simulator {
     this.isFiring = false;
     this._exitPointerLock();
     this._clearReticle();
+    document.getElementById('btn-pause-end-endless')?.classList.toggle(
+      'hidden-ui',
+      !(this.endlessMode && !this.sandboxMode)
+    );
     document.getElementById('modal-pause')?.classList.remove('hidden-ui');
   }
 
@@ -7758,12 +7764,15 @@ export class AC130Simulator {
     }
 
     this.victoryLeaderboardOpen = true;
+    const vTag = document.getElementById('lb-victory-tag');
     const vTitle = document.getElementById('lb-victory-title');
     const vStats = document.getElementById('lb-victory-stats');
     const vNote = document.getElementById('lb-victory-save-note');
     const ulBadge = document.getElementById('lb-unlock-badge');
     const btnNext = document.getElementById('btn-win-next-level');
+    const btnEndless = document.getElementById('btn-win-endless');
 
+    if (vTag) vTag.textContent = 'MISSION ACCOMPLISHED // REGULATION SAVED';
     if (vTitle) vTitle.textContent = `${activeMap.name} CLEARED — ALPHA EXTRACTED`;
     if (vStats) {
       vStats.textContent = `SCORE: ${snap.score.toLocaleString()} • KIA: ${snap.kills} • VEH: ${snap.vehKills} • SQUAD: ${aliveSquad}/4 • TIME: ${this._formatClock(snap.timeSec)}`;
@@ -7781,24 +7790,25 @@ export class AC130Simulator {
         btnNext.textContent = `NEXT: ${CUSTOM_LEVELS[this.currentLevelIdx + 1].name} →`;
       }
     }
+    if (btnEndless) btnEndless.classList.remove('hidden-ui');
     if (vNote) {
       vNote.textContent = savedRank
-        ? `REGULATION SCORE SAVED TO PERSONAL (#${savedRank}) • ${snap.mode} • v${APP_VERSION}`
+        ? `REGULATION SCORE SAVED LOCALLY (#${savedRank}) • ${snap.mode} • v${APP_VERSION}`
         : '';
     }
 
     // Auto-post to Online Google Sheet if signed in with Google
     if (!this.sandboxMode && this.leaderboard.isOnlineConfigured() && this.leaderboard.isSignedIn()) {
-      if (vNote) vNote.textContent = `SAVED PERSONAL (#${savedRank}) • POSTING TO ONLINE LEADERBOARD...`;
+      if (vNote) vNote.textContent = `SAVED LOCALLY (#${savedRank}) • SYNCING TO GOOGLE...`;
       this.leaderboard.submitOnlineScore(snap).then((res) => {
         if (res.ok) {
           this.onlineSubmittedThisRun = true;
           if (vNote) {
-            vNote.textContent = `SAVED PERSONAL (#${savedRank}) & ONLINE${res.rank ? ` (#${res.rank})` : ''} AS ${this.leaderboard.getActivePlayerName()} • v${APP_VERSION}`;
+            vNote.textContent = `SAVED LOCALLY (#${savedRank}) & GOOGLE${res.rank ? ` (#${res.rank})` : ''} AS ${this.leaderboard.getActivePlayerName()} • v${APP_VERSION}`;
           }
           this._renderLeaderboardModal();
         } else if (vNote) {
-          vNote.textContent = `SAVED PERSONAL (#${savedRank}) • ONLINE POST FAILED: ${res.error || 'RETRY BELOW'}`;
+          vNote.textContent = `SAVED LOCALLY (#${savedRank}) • GOOGLE SYNC FAILED: ${res.error || 'CHECK CONNECTION'}`;
         }
       });
     }
@@ -7806,6 +7816,77 @@ export class AC130Simulator {
     // Open Leaderboard automatically on every round victory (Online tab if signed in, else Personal)
     const defaultTab = (this.leaderboard.isOnlineConfigured() && this.leaderboard.isSignedIn()) ? 'online' : 'personal';
     this._openLeaderboardModal(defaultTab, 'REGULATION');
+  }
+
+  _endEndlessRun(openLeaderboard = true) {
+    if (this.sandboxMode || !this.endlessMode) {
+      if (openLeaderboard) this._openMainMenu();
+      return;
+    }
+
+    this.state = 'ENDED';
+    this.isFiring = false;
+    this._exitPointerLock();
+    this._clearReticle();
+    document.getElementById('hud')?.classList.add('hidden-ui');
+    document.getElementById('touch-controls')?.classList.add('hidden-ui');
+    document.getElementById('danger-banner')?.classList.add('hidden-ui');
+    document.getElementById('modal-pause')?.classList.add('hidden-ui');
+
+    const snap = this._buildRunSnapshot(true, 'ENDLESS');
+    let savedRank = null;
+    if (!this.endlessSavedThisRun) {
+      this.endlessSavedThisRun = true;
+      const saved = this.leaderboard.savePersonalScore(snap);
+      savedRank = saved.rank;
+    }
+
+    if (!openLeaderboard) {
+      if (this.leaderboard.isOnlineConfigured() && this.leaderboard.isSignedIn()) {
+        this.leaderboard.submitOnlineScore(snap).catch(() => {});
+      }
+      return;
+    }
+
+    this.victoryLeaderboardOpen = true;
+    const vTag = document.getElementById('lb-victory-tag');
+    const vTitle = document.getElementById('lb-victory-title');
+    const vStats = document.getElementById('lb-victory-stats');
+    const vNote = document.getElementById('lb-victory-save-note');
+    const ulBadge = document.getElementById('lb-unlock-badge');
+    const btnNext = document.getElementById('btn-win-next-level');
+    const btnEndless = document.getElementById('btn-win-endless');
+
+    if (vTag) vTag.textContent = 'ENDLESS OVERWATCH // RUN SAVED';
+    if (vTitle) vTitle.textContent = `${activeMap.name} — ENDLESS COMPLETE`;
+    if (vStats) {
+      vStats.textContent = `SCORE: ${snap.score.toLocaleString()} • ${snap.scorePerMin.toLocaleString()}/MIN • KIA: ${snap.kills} • VEH: ${snap.vehKills} • TIME: ${this._formatClock(snap.timeSec)}`;
+    }
+    if (ulBadge) ulBadge.classList.add('hidden-ui');
+    if (btnNext) btnNext.classList.add('hidden-ui');
+    if (btnEndless) btnEndless.classList.add('hidden-ui');
+    if (vNote) {
+      vNote.textContent = savedRank
+        ? `ENDLESS SCORE SAVED LOCALLY (#${savedRank}) • ${snap.mode} • v${APP_VERSION}`
+        : `ENDLESS SCORE SAVED • ${snap.mode} • v${APP_VERSION}`;
+    }
+
+    if (this.leaderboard.isOnlineConfigured() && this.leaderboard.isSignedIn()) {
+      if (vNote) vNote.textContent = `SAVED LOCALLY (#${savedRank || '-'}) • SYNCING ENDLESS TO GOOGLE...`;
+      this.leaderboard.submitOnlineScore(snap).then((res) => {
+        if (res.ok) {
+          if (vNote) {
+            vNote.textContent = `SAVED LOCALLY (#${savedRank || '-'}) & GOOGLE${res.rank ? ` (#${res.rank})` : ''} AS ${this.leaderboard.getActivePlayerName()} • v${APP_VERSION}`;
+          }
+          this._renderLeaderboardModal();
+        } else if (vNote) {
+          vNote.textContent = `SAVED LOCALLY (#${savedRank || '-'}) • GOOGLE SYNC FAILED: ${res.error || 'CHECK CONNECTION'}`;
+        }
+      });
+    }
+
+    const defaultTab = (this.leaderboard.isOnlineConfigured() && this.leaderboard.isSignedIn()) ? 'online' : 'personal';
+    this._openLeaderboardModal(defaultTab, 'ENDLESS');
   }
 
   /* -------------------------------------------------------------------
@@ -7892,49 +7973,6 @@ export class AC130Simulator {
     this._renderLeaderboardModal();
   }
 
-  async _submitCurrentRunOnline() {
-    const snap = this._getSubmittableSnapshotForBoard(this.lbBoard);
-    if (!snap) {
-      this._setLeaderboardStatus(
-        this.lbBoard === 'REGULATION'
-          ? 'Finish a Regulation mission first to submit an end-of-regulation score.'
-          : 'Enter Endless Overwatch after winning a mission to submit an Endless score.',
-        true
-      );
-      return;
-    }
-    if (!this.leaderboard.isOnlineConfigured()) {
-      this.lbTab = 'online';
-      this.lbShowSetup = true;
-      this._renderLeaderboardModal();
-      this._setLeaderboardStatus('Configure your free Google OAuth Client ID + Apps Script URL first.', true);
-      return;
-    }
-    if (!this.leaderboard.isSignedIn()) {
-      this.lbTab = 'online';
-      this._renderLeaderboardModal();
-      this._setLeaderboardStatus('Click "Sign in with Google" above to submit verified online scores.', true);
-      return;
-    }
-    this._setLeaderboardStatus(`Verifying Google OAuth token & posting ${snap.runType} score...`, false);
-    const res = await this.leaderboard.submitOnlineScore(snap);
-    if (res.ok) {
-      this.onlineSubmittedThisRun = true;
-      this.audio.playScoreCommit();
-      this._setLeaderboardStatus(
-        `Submitted ${snap.runType} score online${res.rank ? ` (Rank #${res.rank})` : ''} • v${APP_VERSION}!`,
-        false
-      );
-      const saveNote = document.getElementById('lb-victory-save-note');
-      if (saveNote && snap.runType === 'REGULATION') {
-        saveNote.textContent = `ONLINE REGULATION SCORE VERIFIED${res.rank ? ` (#${res.rank})` : ''} • v${APP_VERSION}`;
-      }
-    } else {
-      this._setLeaderboardStatus(res.error || 'Online submission failed.', true);
-    }
-    this._renderLeaderboardModal();
-  }
-
   _renderLeaderboardModal() {
     const isOnline = this.lbTab === 'online';
     const isEndlessBoard = this.lbBoard === 'ENDLESS';
@@ -7983,7 +8021,7 @@ export class AC130Simulator {
         const slot = document.getElementById('lb-google-btn-slot');
         const hint = document.getElementById('lb-auth-hint');
         if (this.leaderboard.isGoogleAuthConfigured()) {
-          if (hint) hint.textContent = 'Sign in with Google to submit verified scores.';
+          if (hint) hint.textContent = 'Sign in with Google to automatically save scores to the Online Leaderboard.';
           if (slot && slot.children.length === 0) {
             this.leaderboard.renderGoogleSignInButton(slot, () => {
               this._setLeaderboardStatus(`Signed in as ${this.leaderboard.getActivePlayerName()}.`, false);
@@ -8019,39 +8057,6 @@ export class AC130Simulator {
       } else {
         this.lbVersionFilter = APP_VERSION;
         verSel.value = APP_VERSION;
-      }
-    }
-
-    // Update current run action strip strictly per board rules (Regulation = end-of-mission only; Endless = live Endless save)
-    const snap = this._getSubmittableSnapshotForBoard(this.lbBoard);
-    const sumEl = document.getElementById('lb-current-run-summary');
-    const btnSave = document.getElementById('btn-lb-save-current');
-    const btnSubmit = document.getElementById('btn-lb-submit-current');
-    if (sumEl && btnSave && btnSubmit) {
-      if (snap) {
-        btnSave.disabled = false;
-        btnSubmit.disabled = false;
-        btnSave.classList.remove('opacity-40');
-        btnSubmit.classList.remove('opacity-40');
-        if (isEndlessBoard) {
-          sumEl.textContent = `ENDLESS (${snap.mode}): ${snap.score.toLocaleString()} PTS • ${snap.scorePerMin.toLocaleString()}/MIN • ${snap.kills} KIA • ${snap.vehKills} VEH • ${this._formatClock(snap.timeSec)}`;
-          btnSave.textContent = 'SAVE ENDLESS';
-          btnSubmit.textContent = 'SUBMIT ENDLESS';
-        } else {
-          sumEl.textContent = `END OF REGULATION (${snap.mode}): ${snap.score.toLocaleString()} PTS • ${snap.kills} KIA • ${snap.vehKills} VEH • ${this._formatClock(snap.timeSec)}`;
-          btnSave.textContent = 'SAVE REGULATION';
-          btnSubmit.textContent = 'SUBMIT REGULATION';
-        }
-      } else {
-        btnSave.disabled = true;
-        btnSubmit.disabled = true;
-        btnSave.classList.add('opacity-40');
-        btnSubmit.classList.add('opacity-40');
-        sumEl.textContent = isEndlessBoard
-          ? 'ENDLESS BOARD — WIN REGULATION & ENTER ENDLESS OVERWATCH TO LOG SCORE'
-          : 'REGULATION BOARD — FINISH MISSION (END OF REGULATION) TO RECORD SCORE';
-        btnSave.textContent = isEndlessBoard ? 'SAVE ENDLESS' : 'SAVE REGULATION';
-        btnSubmit.textContent = isEndlessBoard ? 'SUBMIT ENDLESS' : 'SUBMIT REGULATION';
       }
     }
 
@@ -8161,10 +8166,25 @@ export class AC130Simulator {
     this.audio.init();
     this.victoryLeaderboardOpen = false;
     this.endlessMode = true;
+    this.endlessSavedThisRun = false;
     this.state = 'PLAYING';
     this.isFiring = false;
     this.lastMouseX = null;
     this.lastMouseY = null;
+
+    // Regulation score was already saved at the end of regulation;
+    // start tallying fresh Endless stats (while keeping banked Swarms, Nukes & power-up timers!)
+    this.playTimeSec = 0;
+    this.stats.kills = 0;
+    this.stats.vehKills = 0;
+    this.arcade.score = 0;
+    this.arcade.streak = 0;
+    this.arcade.bestStreak = 0;
+    this.arcade.bestLaunchM = 0;
+    this.arcade.comboCount = 0;
+    this.arcade.comboTimer = 0;
+    this.arcade._syncHUD();
+    this._updateStatsHUD();
 
     if (this.heli) {
       this.entityGroup.remove(this.heli.model.root);
@@ -8183,7 +8203,7 @@ export class AC130Simulator {
     const prog = document.getElementById('hud-progress-bar');
     if (prog) prog.style.width = '100%';
     this._updateMissionHUD();
-    this._addRadio('OVERLORD', 'Endless Overwatch authorized. Maintain orbit and neutralize all hostile reinforcements.');
+    this._addRadio('OVERLORD', 'Endless Overwatch started — fresh Endless score tally active. Pause anytime to end & save!');
     this._requestPointerLock();
   }
 
@@ -8566,15 +8586,24 @@ export class AC130Simulator {
     // 5. In-Game & Pause Controls
     document.getElementById('btn-pause')?.addEventListener('click', () => this._pauseMission());
     document.getElementById('btn-resume')?.addEventListener('click', () => this._resumeMission());
+    document.getElementById('btn-pause-end-endless')?.addEventListener('click', () => this._endEndlessRun(true));
     document.getElementById('btn-pause-settings')?.addEventListener('click', () => this._openSettings());
     document.getElementById('btn-pause-leaderboard')?.addEventListener('click', () => {
       this.victoryLeaderboardOpen = false;
       this._openLeaderboardModal();
     });
     document.getElementById('btn-restart')?.addEventListener('click', () => {
+      if (this.endlessMode && !this.sandboxMode && !this.endlessSavedThisRun) {
+        this._endEndlessRun(false);
+      }
       this._deployCurrentMapWithCutscene(this.selectedMode, true);
     });
-    document.getElementById('btn-pause-menu')?.addEventListener('click', () => this._openMainMenu());
+    document.getElementById('btn-pause-menu')?.addEventListener('click', () => {
+      if (this.endlessMode && !this.sandboxMode && !this.endlessSavedThisRun) {
+        this._endEndlessRun(false);
+      }
+      this._openMainMenu();
+    });
 
     // 6. Fail (Game Over) Controls
     document.getElementById('btn-fail-restart')?.addEventListener('click', () => {
@@ -8709,17 +8738,6 @@ export class AC130Simulator {
       this._setLeaderboardStatus('Signed out of Google.', false);
       this._syncMainMenuAuthUI();
       this._renderLeaderboardModal();
-    });
-    document.getElementById('btn-lb-save-current')?.addEventListener('click', () => {
-      const snap = this._getSubmittableSnapshotForBoard(this.lbBoard);
-      if (!snap) return;
-      const saved = this.leaderboard.savePersonalScore(snap);
-      this.audio.playScoreCommit();
-      this._setLeaderboardStatus(`Saved ${snap.runType} run to Personal Leaderboard (Rank #${saved.rank}) • v${APP_VERSION}!`, false);
-      this._renderLeaderboardModal();
-    });
-    document.getElementById('btn-lb-submit-current')?.addEventListener('click', () => {
-      this._submitCurrentRunOnline();
     });
 
     // 11. Helldivers-Style Weapon Rail Click Handlers
