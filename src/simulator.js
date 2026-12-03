@@ -9,10 +9,10 @@ import {
   getTerrainHeight,
   formatDMS
 } from './constants.js';
-import { TacticalAudio } from './audio.js?v=0.5.2';
+import { TacticalAudio } from './audio.js?v=0.5.3';
 import { RealWorldMapLoader } from './mapLoader.js';
 import { FLIR_VERTEX_SHADER, FLIR_FRAGMENT_SHADER } from './flirShader.js';
-import { ThermalAssetLib } from './assets.js?v=0.5.2';
+import { ThermalAssetLib } from './assets.js?v=0.5.3';
 import { ArcadeManager } from './arcade.js';
 import { LeaderboardManager } from './leaderboard.js';
 
@@ -7154,16 +7154,17 @@ export class AC130Simulator {
      STATE TRANSITIONS, POINTER LOCK & INPUT HANDLERS
      ------------------------------------------------------------------- */
   _requestPointerLock() {
-    if (this.pointerLockUnsupported || !this.viewport.requestPointerLock) return;
+    if (!this.viewport || typeof this.viewport.requestPointerLock !== 'function') return;
+    if (document.pointerLockElement === this.viewport) return;
     try {
       const res = this.viewport.requestPointerLock();
       if (res && typeof res.catch === 'function') {
-        res.catch(() => {
-          this.pointerLockUnsupported = true;
-        });
+        // Ignore transient SecurityError (e.g. outside a user gesture or right after Esc);
+        // never permanently disable pointer lock so the next click always re-locks cleanly.
+        res.catch(() => {});
       }
     } catch (err) {
-      this.pointerLockUnsupported = true;
+      // Ignore transient rejection
     }
   }
 
@@ -7374,8 +7375,10 @@ export class AC130Simulator {
     this.audio.playRelayClick();
     this.victoryLeaderboardOpen = false;
     this.isFiring = false;
-    this._exitPointerLock();
     this._clearReticle();
+    // Acquire pointer lock immediately inside the user's level-select/restart click gesture
+    // so the mouse is already cleanly locked inside the window as soon as combat starts!
+    this._requestPointerLock();
 
     const fadeEl = document.getElementById('cutscene-fade');
     const runSetupAndCutscene = () => {
@@ -8410,9 +8413,14 @@ export class AC130Simulator {
 
     document.addEventListener('pointerlockchange', () => {
       this.pointerLocked = document.pointerLockElement === this.viewport;
+      if (!this.pointerLocked) {
+        this.lastMouseX = null;
+        this.lastMouseY = null;
+      }
     });
     document.addEventListener('pointerlockerror', () => {
-      this.pointerLockUnsupported = true;
+      // Transient browser rejection (e.g. non-gesture call); keep pointer lock enabled for next click
+      this.pointerLocked = false;
     });
 
     window.addEventListener('keydown', (e) => {
