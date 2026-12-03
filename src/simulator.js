@@ -7428,7 +7428,7 @@ export class AC130Simulator {
   }
 
   _startInsertionCutscene() {
-    this._cleanupCutscene();
+    this._cleanupCutscene(true);
     this.state = 'CUTSCENE';
 
     const g = new THREE.Group();
@@ -7449,43 +7449,43 @@ export class AC130Simulator {
     const radialOut = new THREE.Vector3(Math.cos(this.orbitAngle), 0, Math.sin(this.orbitAngle)).normalize();
 
     const endPos = new THREE.Vector3(orbX, orbY, orbZ);
-    // Start 185m behind along approach & 122m higher (well above the cloud deck!)
+    // Start 190m behind along approach & 128m higher (well above the cloud deck!)
     const startPos = endPos.clone()
-      .addScaledVector(tangent, -185)
-      .addScaledVector(radialOut, 32)
-      .add(new THREE.Vector3(0, 122, 0));
+      .addScaledVector(tangent, -190)
+      .addScaledVector(radialOut, 34)
+      .add(new THREE.Vector3(0, 128, 0));
 
-    // Build volumetric 3D FLIR cloud deck between startPos and operational altitude!
-    const cloudY = orbY + 56;
+    // Build layered 3D FLIR cloud deck between startPos and operational altitude
+    const cloudY = orbY + 62;
     const cloudMat = new THREE.SpriteMaterial({
       map: this.assets.smokeTex,
-      color: 0xd6d6d6,
+      color: 0xd8d8d8,
       transparent: true,
-      opacity: 0.74,
+      opacity: 0.72,
       depthWrite: false
     });
     const clouds = [];
-    for (let i = 0; i < 56; i++) {
+    for (let i = 0; i < 64; i++) {
       const sp = new THREE.Sprite(cloudMat.clone());
-      const frac = i / 56;
-      const along = THREE.MathUtils.lerp(-230, 80, frac) + (Math.random() - 0.5) * 70;
-      const across = (Math.random() - 0.5) * 230;
-      const py = cloudY + (Math.random() - 0.5) * 24;
+      const frac = i / 64;
+      const along = THREE.MathUtils.lerp(-240, 90, frac) + (Math.random() - 0.5) * 65;
+      const across = (Math.random() - 0.5) * 240;
+      const py = cloudY + (Math.random() - 0.5) * 26;
       const p = endPos.clone()
         .addScaledVector(tangent, along)
         .addScaledVector(radialOut, across);
       p.y = py;
       sp.position.copy(p);
-      const sc = 48 + Math.random() * 64;
-      sp.scale.set(sc * 1.45, sc * 0.72, 1);
-      sp.material.opacity = 0.42 + Math.random() * 0.36;
+      const sc = 52 + Math.random() * 68;
+      sp.scale.set(sc * 1.48, sc * 0.72, 1);
+      sp.material.opacity = 0.40 + Math.random() * 0.36;
       g.add(sp);
-      clouds.push({ sprite: sp, baseOpacity: sp.material.opacity, drift: (Math.random() - 0.5) * 3.5 });
+      clouds.push({ sprite: sp, baseOpacity: sp.material.opacity, drift: (Math.random() - 0.5) * 4.0 });
     }
 
     this.cutscene = {
       t: 0,
-      duration: 4.35,
+      duration: 4.5,
       ac130,
       clouds,
       startPos,
@@ -7505,6 +7505,8 @@ export class AC130Simulator {
     if (typeof this.audio.playCutsceneDescend === 'function') {
       this.audio.playCutsceneDescend();
     }
+    this.camera.fov = 52;
+    this.camera.updateProjectionMatrix();
     this._updateCutscene(0.001);
   }
 
@@ -7526,20 +7528,20 @@ export class AC130Simulator {
 
     const acPos = cs.startPos.clone().lerp(cs.endPos, easeFlight);
     // Gentle curved bank as it settles into orbit
-    acPos.addScaledVector(cs.radialOut, Math.sin(flightU * Math.PI) * 14);
+    acPos.addScaledVector(cs.radialOut, Math.sin(flightU * Math.PI) * 16);
     cs.ac130.root.position.copy(acPos);
 
     // Point AC-130 nose along velocity vector with subtle pitch-down & left bank
     const nextU = Math.min(1, flightU + 0.04);
     const nextEase = nextU < 0.5 ? 2 * nextU * nextU : 1 - Math.pow(-2 * nextU + 2, 2) / 2;
     const lookAhead = cs.startPos.clone().lerp(cs.endPos, nextEase);
-    lookAhead.addScaledVector(cs.radialOut, Math.sin(nextU * Math.PI) * 14);
-    if (lookAhead.distanceToSq(acPos) < 0.01) {
+    lookAhead.addScaledVector(cs.radialOut, Math.sin(nextU * Math.PI) * 16);
+    if (lookAhead.distanceToSquared(acPos) < 0.01) {
       lookAhead.copy(acPos).addScaledVector(cs.tangent, 25);
     }
     cs.ac130.root.lookAt(lookAhead);
     // Bank left into the targeting pylon turn as altitude levels off
-    cs.ac130.root.rotateZ(-0.18 - 0.16 * easeFlight);
+    cs.ac130.root.rotateZ(-0.16 - 0.18 * easeFlight);
 
     // Spin all 4 Hercules propellers & pulse wingtip IR strobes
     for (let i = 0; i < cs.ac130.props.length; i++) {
@@ -7558,14 +7560,20 @@ export class AC130Simulator {
       c.sprite.material.opacity = c.baseOpacity * fadeOutClouds;
     }
 
-    // Camera choreography:
-    // Phase 1 (0..0.68): Dramatic exterior wingman chase alongside/above the descending AC-130
-    // Phase 2 (0.68..1.0): Smooth sweep right into the portside FLIR targeting pod looking at aimTarget!
+    // Dynamic cinematic wingman camera:
+    // Sweeps from an angled front-quarter high view above the clouds around to rear-port chase as the AC-130 dives through the clouds!
+    const sweepU = Math.min(1, u / 0.68);
+    const camAlong = THREE.MathUtils.lerp(18, -32, sweepU);
+    const camOut = THREE.MathUtils.lerp(36, 22, sweepU);
+    const camUp = THREE.MathUtils.lerp(15, 9, sweepU);
+
     const chasePos = acPos.clone()
-      .addScaledVector(cs.tangent, -34)
-      .addScaledVector(cs.radialOut, 24)
-      .add(new THREE.Vector3(0, 12, 0));
-    const chaseLook = acPos.clone().addScaledVector(cs.tangent, 12).add(new THREE.Vector3(0, -4, 0));
+      .addScaledVector(cs.tangent, camAlong)
+      .addScaledVector(cs.radialOut, camOut)
+      .add(new THREE.Vector3(0, camUp, 0));
+    const chaseLook = acPos.clone()
+      .addScaledVector(cs.tangent, THREE.MathUtils.lerp(-4, 10, sweepU))
+      .add(new THREE.Vector3(0, -2.5, 0));
 
     const targetFov = WEAPONS[this.weaponIdx].fov;
     if (u < 0.68) {
@@ -7598,14 +7606,16 @@ export class AC130Simulator {
     }
   }
 
-  _cleanupCutscene() {
+  _cleanupCutscene(keepBlackout = false) {
     if (this.cutsceneGroup) {
       this.scene.remove(this.cutsceneGroup);
       this.cutsceneGroup = null;
     }
     this.cutscene = null;
     document.getElementById('cutscene-hud')?.classList.add('hidden-ui');
-    document.getElementById('cutscene-fade')?.classList.remove('blackout');
+    if (!keepBlackout) {
+      document.getElementById('cutscene-fade')?.classList.remove('blackout');
+    }
   }
 
   _finishCutscene() {
@@ -7648,6 +7658,8 @@ export class AC130Simulator {
       'hidden-ui',
       !(this.endlessMode && !this.sandboxMode)
     );
+    document.getElementById('pause-sandbox-box')?.classList.toggle('hidden-ui', !this.sandboxMode);
+    if (this.sandboxMode) this._syncSandboxButtons();
     document.getElementById('modal-pause')?.classList.remove('hidden-ui');
   }
 
@@ -7661,18 +7673,49 @@ export class AC130Simulator {
   }
 
   _syncSandboxButtons() {
-    const map = [
-      ['sb-toggle-infammo', 'infiniteAmmo', '∞ INFINITE AMMO'],
-      ['sb-toggle-spread', 'zeroSpread', '◎ DEADEYE (0°)'],
-      ['sb-toggle-overdrive', 'noCooldown', '⚡ OVERDRIVE']
-    ];
-    for (const [id, key, label] of map) {
-      const btn = document.getElementById(id);
-      if (!btn) continue;
+    const labels = {
+      infiniteAmmo: '[Z] ∞ INF AMMO',
+      zeroSpread: '[X] ◎ DEADEYE (0°)',
+      noCooldown: '[C] ⚡ OVERDRIVE'
+    };
+    document.querySelectorAll('[data-sb-key]').forEach((btn) => {
+      const key = btn.dataset.sbKey;
+      if (!key) return;
       const on = !!this.arcade.sandboxToggles[key];
+      const label = btn.dataset.sbLabel || labels[key] || key;
       btn.classList.toggle('sb-on', on);
       btn.innerHTML = `<span>${label}</span><span>${on ? 'ON' : 'OFF'}</span>`;
+    });
+  }
+
+  _toggleSandboxPowerup(key) {
+    if (!this.sandboxMode) return;
+    const nextVal = !this.arcade.sandboxToggles[key];
+    this.arcade.setSandboxToggle(key, nextVal);
+    if (nextVal && (key === 'noCooldown' || key === 'zeroSpread' || key === 'infiniteAmmo')) {
+      for (let i = 0; i < this.weaponCooldowns.length; i++) this.weaponCooldowns[i] = 0;
+      this.gatlingOverheated = false;
+      this.gatlingHeat = 0;
     }
+    this.audio.playRelayClick();
+    this._syncSandboxButtons();
+    const names = { infiniteAmmo: 'INFINITE AMMO', zeroSpread: 'DEADEYE (0° SPREAD)', noCooldown: 'OVERDRIVE' };
+    this._addRadio('SANDBOX', `${names[key] || key}: ${nextVal ? 'ON' : 'OFF'}`);
+  }
+
+  _sandboxSpawnWave() {
+    if (!this.sandboxMode) return;
+    this.audio.playRelayClick();
+    this._spawnEdgeInfantrySquad(5, true);
+    this._spawnVehicle(Math.random() < 0.5 ? 'technical' : 'cargo');
+    this._addRadio('SANDBOX', 'Hostile wave & armored vehicle spawned!');
+  }
+
+  _sandboxSpawnCrate() {
+    if (!this.sandboxMode) return;
+    this.audio.playRelayClick();
+    this._spawnArcadePowerup();
+    this._addRadio('SANDBOX', 'Supply drop deployed into AO.');
   }
 
   _formatClock(sec) {
@@ -8393,6 +8436,16 @@ export class AC130Simulator {
         this._setSquadWaypoint(this.aimTarget.x, this.aimTarget.z);
       } else if (e.code === 'KeyR' && this.state === 'PLAYING') {
         this._clearSquadWaypoint(false);
+      } else if (this.sandboxMode && (this.state === 'PLAYING' || this.state === 'PAUSED') && e.code === 'KeyZ') {
+        this._toggleSandboxPowerup('infiniteAmmo');
+      } else if (this.sandboxMode && (this.state === 'PLAYING' || this.state === 'PAUSED') && e.code === 'KeyX') {
+        this._toggleSandboxPowerup('zeroSpread');
+      } else if (this.sandboxMode && (this.state === 'PLAYING' || this.state === 'PAUSED') && e.code === 'KeyC') {
+        this._toggleSandboxPowerup('noCooldown');
+      } else if (this.sandboxMode && this.state === 'PLAYING' && e.code === 'KeyV') {
+        this._sandboxSpawnWave();
+      } else if (this.sandboxMode && this.state === 'PLAYING' && e.code === 'KeyB') {
+        this._sandboxSpawnCrate();
       } else if (e.code === 'KeyL') {
         const lbModal = document.getElementById('modal-leaderboard');
         if (lbModal && !lbModal.classList.contains('hidden-ui')) {
@@ -8624,31 +8677,17 @@ export class AC130Simulator {
     });
     document.getElementById('btn-win-menu')?.addEventListener('click', () => this._openMainMenu());
 
-    // 8. Sandbox Persistent Power-Up Controls
+    // 8. Sandbox Persistent Power-Up Controls (HUD + Pause Menu)
     document.querySelectorAll('[data-sb-key]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const key = btn.dataset.sbKey;
-        const nextVal = !this.arcade.sandboxToggles[key];
-        this.arcade.setSandboxToggle(key, nextVal);
-        if (nextVal && (key === 'noCooldown' || key === 'zeroSpread' || key === 'infiniteAmmo')) {
-          for (let i = 0; i < this.weaponCooldowns.length; i++) this.weaponCooldowns[i] = 0;
-          this.gatlingOverheated = false;
-          this.gatlingHeat = 0;
-        }
-        this.audio.playRelayClick();
-        this._syncSandboxButtons();
+        this._toggleSandboxPowerup(btn.dataset.sbKey);
       });
     });
-    document.getElementById('sb-spawn-wave')?.addEventListener('click', () => {
-      this.audio.playRelayClick();
-      this._spawnEdgeInfantrySquad(5, true);
-      this._spawnVehicle(Math.random() < 0.5 ? 'technical' : 'cargo');
-      this._addRadio('SANDBOX', 'Hostile wave & armored vehicle spawned!');
+    ['sb-spawn-wave', 'pause-sb-spawn-wave'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('click', () => this._sandboxSpawnWave());
     });
-    document.getElementById('sb-spawn-crate')?.addEventListener('click', () => {
-      this.audio.playRelayClick();
-      this._spawnArcadePowerup();
-      this._addRadio('SANDBOX', 'Supply drop deployed into AO.');
+    ['sb-spawn-crate', 'pause-sb-spawn-crate'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('click', () => this._sandboxSpawnCrate());
     });
 
     // 9. Waypoints & Inspector Controls

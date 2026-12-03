@@ -629,25 +629,25 @@
         </div>
 
         <!-- Sandbox Persistent Power-Up Control Panel (visible ONLY in Sandbox Mode) -->
-        <div id="sandbox-panel" class="hud-panel p-2.5 text-xs min-w-[196px] hidden-ui">
+        <div id="sandbox-panel" class="hud-panel p-2.5 text-xs min-w-[214px] hidden-ui">
           <div class="text-[10px] tracking-[0.2em] text-emerald-300 font-bold mb-1.5 flex items-center justify-between">
             <span>SANDBOX OVERRIDES</span>
-            <span class="opacity-70">∞</span>
+            <span class="opacity-70">KEYS / PAUSE</span>
           </div>
           <div class="space-y-1.5">
-            <button id="sb-toggle-infammo" class="sb-btn sb-on" data-sb-key="infiniteAmmo">
-              <span>∞ INFINITE AMMO</span><span>ON</span>
+            <button id="sb-toggle-infammo" class="sb-btn sb-on" data-sb-key="infiniteAmmo" data-sb-label="[Z] ∞ INF AMMO">
+              <span>[Z] ∞ INF AMMO</span><span>ON</span>
             </button>
-            <button id="sb-toggle-spread" class="sb-btn" data-sb-key="zeroSpread">
-              <span>◎ DEADEYE (0°)</span><span>OFF</span>
+            <button id="sb-toggle-spread" class="sb-btn" data-sb-key="zeroSpread" data-sb-label="[X] ◎ DEADEYE (0°)">
+              <span>[X] ◎ DEADEYE (0°)</span><span>OFF</span>
             </button>
-            <button id="sb-toggle-overdrive" class="sb-btn" data-sb-key="noCooldown">
-              <span>⚡ OVERDRIVE</span><span>OFF</span>
+            <button id="sb-toggle-overdrive" class="sb-btn" data-sb-key="noCooldown" data-sb-label="[C] ⚡ OVERDRIVE">
+              <span>[C] ⚡ OVERDRIVE</span><span>OFF</span>
             </button>
           </div>
           <div class="grid grid-cols-2 gap-1.5 mt-2 pt-2 border-t border-white/15">
-            <button id="sb-spawn-wave" class="hud-btn py-1 px-1.5 text-[10px]">+WAVE</button>
-            <button id="sb-spawn-crate" class="hud-btn py-1 px-1.5 text-[10px]">+CRATE</button>
+            <button id="sb-spawn-wave" class="hud-btn py-1 px-1.5 text-[10px]">[V] +WAVE</button>
+            <button id="sb-spawn-crate" class="hud-btn py-1 px-1.5 text-[10px]">[B] +CRATE</button>
           </div>
         </div>
       </div>
@@ -1014,7 +1014,28 @@
     <div class="modal-card p-6 max-w-sm text-center">
       <div class="text-xs tracking-[0.2em] text-emerald-300/80">OPTICS HOLD — ORBIT FROZEN</div>
       <h2 class="text-2xl font-bold tracking-wider mt-1">MISSION PAUSED</h2>
-      <div class="flex flex-col gap-2.5 mt-6">
+
+      <!-- Clickable Sandbox Power-Up Toggles (shown in Pause Menu while in Sandbox Mode) -->
+      <div id="pause-sandbox-box" class="hidden-ui mt-4 p-3 rounded-lg bg-white/5 border border-emerald-400/30 text-left">
+        <div class="text-[10px] tracking-[0.2em] text-emerald-300 font-bold mb-2">SANDBOX OVERRIDES (CLICK OR USE HOTKEYS)</div>
+        <div class="space-y-1.5">
+          <button id="pause-sb-infammo" class="sb-btn sb-on" data-sb-key="infiniteAmmo" data-sb-label="[Z] ∞ INF AMMO">
+            <span>[Z] ∞ INF AMMO</span><span>ON</span>
+          </button>
+          <button id="pause-sb-spread" class="sb-btn" data-sb-key="zeroSpread" data-sb-label="[X] ◎ DEADEYE (0°)">
+            <span>[X] ◎ DEADEYE (0°)</span><span>OFF</span>
+          </button>
+          <button id="pause-sb-overdrive" class="sb-btn" data-sb-key="noCooldown" data-sb-label="[C] ⚡ OVERDRIVE">
+            <span>[C] ⚡ OVERDRIVE</span><span>OFF</span>
+          </button>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5 mt-2 pt-2 border-t border-white/10">
+          <button id="pause-sb-spawn-wave" class="tactical-btn py-1.5 px-2 text-[11px]">[V] +WAVE</button>
+          <button id="pause-sb-spawn-crate" class="tactical-btn py-1.5 px-2 text-[11px]">[B] +CRATE</button>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-2.5 mt-5">
         <button id="btn-resume" class="tactical-btn primary">RESUME OVERWATCH</button>
         <button id="btn-pause-end-endless" class="tactical-btn hidden-ui border-amber-300/60 text-amber-200">END ENDLESS &amp; SAVE SCORE</button>
         <button id="btn-pause-settings" class="tactical-btn">SETTINGS</button>

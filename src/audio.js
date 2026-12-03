@@ -328,7 +328,7 @@ export class TacticalAudio {
     if (!this.ctx || this.muted) return;
     const t = this.ctx.currentTime;
     // Atmospheric cloud-deck rush + turboprop pitch swell during insertion descent
-    this._noiseBurst(2.6, 520, 0.14, t);
+    this._noiseBurst(1.9, 520, 0.14, t);
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'sawtooth';
