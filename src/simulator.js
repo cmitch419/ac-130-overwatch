@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   APP_VERSION,
   WEAPONS,
+  FPV_DRONES,
   CUSTOM_LEVELS,
   DEFAULT_MAP_DATA,
   activeMap,
@@ -9,12 +10,12 @@ import {
   getTerrainHeight,
   formatDMS
 } from './constants.js';
-import { TacticalAudio } from './audio.js?v=0.5.5';
+import { TacticalAudio } from './audio.js?v=0.5.9';
 import { RealWorldMapLoader } from './mapLoader.js';
-import { FLIR_VERTEX_SHADER, FLIR_FRAGMENT_SHADER } from './flirShader.js';
-import { ThermalAssetLib } from './assets.js?v=0.5.5';
+import { FLIR_VERTEX_SHADER, FLIR_FRAGMENT_SHADER } from './flirShader.js?v=0.5.9';
+import { ThermalAssetLib } from './assets.js?v=0.5.9';
 import { ArcadeManager } from './arcade.js';
-import { LeaderboardManager } from './leaderboard.js';
+import { LeaderboardManager } from './leaderboard.js?v=0.5.9';
 
 /* =====================================================================
    7. MAIN AC-130H SPECTRE SIMULATOR
@@ -47,8 +48,19 @@ export class AC130Simulator {
     this.regulationSnapshot = null;
 
     this.state = 'MAIN_MENU';
-    this.selectedMode = 'REALISTIC'; // REALISTIC | ARCADE | SANDBOX
+    this.selectedMode = 'REALISTIC'; // REALISTIC | ARCADE | FPV_DRONE | SANDBOX
     this.sandboxMode = false;
+    this.fpvMode = false;
+    this.fpvDroneIdx = 0;
+    this.fpvCooldowns = [0, 0, 0];
+    this.fpvActive = null;
+    this.fpvSignalLostTimer = 0;
+    this.fpvThermalCam = false;
+    this.fpvReconZoom = false;
+    this.fpvBombs = [];
+    this.fpvCockpitRig = null;
+    this.fpvCcipRing = null;
+    this.fpvActionLatch = false;
     this.currentLevelIdx = 0;        // 0..CUSTOM_LEVELS.length-1, or -1 for Real-World AO
     this.unlockedLevelIdx = this._loadUnlockedLevelIdx();
     this.cutscene = null;
@@ -74,6 +86,10 @@ export class AC130Simulator {
     this.currentFov = WEAPONS[0].fov;
 
     this.weaponIdx = 0;
+    this._cleanupFpvFlight(false);
+    this.fpvCooldowns = [0, 0, 0];
+    this.fpvDroneIdx = 0;
+    this.fpvReconZoom = false;
     this.weaponCooldowns = [0, 0, 0, 0, 0];
     this.powerups = [];
     this.powerupTimer = 3.5;
@@ -212,6 +228,9 @@ export class AC130Simulator {
         uBlackHot: { value: 0 },
         uAgcFlash: { value: 0 },
         uCalibFlicker: { value: 0 },
+        uFpvAnalog: { value: 0 },
+        uFpvStatic: { value: 0 },
+        uFpvSignalLost: { value: 0 },
         uResolution: { value: new THREE.Vector2(w * dpr, h * dpr) }
       },
       depthTest: false,
@@ -243,7 +262,44 @@ export class AC130Simulator {
     this.entityGroup = new THREE.Group();
     this.fxGroup = new THREE.Group();
     this.scene.add(this.envGroup, this.entityGroup, this.fxGroup);
+    // Attach camera to scene so first-person FPV cockpit arms/props render in camera space
+    this.scene.add(this.camera);
+    if (typeof this.assets.createFpvCockpitRig === 'function') {
+      this.fpvCockpitRig = this.assets.createFpvCockpitRig();
+      this.camera.add(this.fpvCockpitRig.root);
+    }
+    // Live orbiting AC-130H Spectre gunship visible circling overhead during FPV drone flight
+    if (typeof this.assets.createAC130Model === 'function') {
+      this.orbitGunship = this.assets.createAC130Model();
+      this.orbitGunship.root.visible = false;
+      this.scene.add(this.orbitGunship.root);
+    }
+    this._initFpvCcipRing();
     this._initWaypointBeacon();
+  }
+
+  _initFpvCcipRing() {
+    const g = new THREE.Group();
+    g.visible = false;
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const outer = new THREE.Mesh(this.assets.geo.ring, mat);
+    outer.rotation.x = -Math.PI / 2;
+    outer.scale.setScalar(3.6);
+    g.add(outer);
+
+    const inner = new THREE.Mesh(this.assets.geo.ring, mat.clone());
+    inner.rotation.x = -Math.PI / 2;
+    inner.scale.setScalar(0.85);
+    g.add(inner);
+
+    this.scene.add(g);
+    this.fpvCcipRing = { group: g, outer, inner };
   }
 
   _initWaypointBeacon() {
@@ -424,8 +480,45 @@ export class AC130Simulator {
     return geo;
   }
 
-  _buildRoadRibbons(roads, maxHalfExtent = 265) {
+  _smoothRoadPolyline(pts) {
+    // Corner-preserving Chaikin curve pass so curved OSM roads flow smoothly without jagged facets
+    if (!pts || pts.length < 3) return pts || [];
+    const out = [pts[0]];
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const c = pts[i + 1];
+      const v1x = b.x - a.x, v1z = b.z - a.z;
+      const v2x = c.x - b.x, v2z = c.z - b.z;
+      const l1 = Math.hypot(v1x, v1z);
+      const l2 = Math.hypot(v2x, v2z);
+      if (l1 < 0.8 || l2 < 0.8) {
+        out.push(b);
+        continue;
+      }
+      const dot = (v1x * v2x + v1z * v2z) / (l1 * l2);
+      // Smooth moderate bends while preserving crisp right-angle street corners
+      if (dot > 0.2 && dot < 0.996) {
+        const pull1 = Math.min(0.24, 3.2 / l1);
+        const pull2 = Math.min(0.24, 3.2 / l2);
+        out.push({ x: b.x - v1x * pull1, z: b.z - v1z * pull1 });
+        out.push({ x: b.x + v2x * pull2, z: b.z + v2z * pull2 });
+      } else {
+        out.push(b);
+      }
+    }
+    out.push(pts[pts.length - 1]);
+    return out;
+  }
+
+  _buildRoadRibbons(roads, maxHalfExtent = 265, opts = {}) {
     if (!Array.isArray(roads) || roads.length === 0) return;
+
+    const yOffset = opts.yOffset !== undefined ? opts.yOffset : 0.14;
+    const polyFactor = opts.polyFactor !== undefined ? opts.polyFactor : -2;
+    const vRepeatLen = opts.vRepeatLen !== undefined ? opts.vRepeatLen : 18.0;
+    const roadMapTex = opts.texture || this.assets.roadTex || null;
+    const colorHex = opts.color !== undefined ? opts.color : 0xb8b8b8;
 
     const positions = [];
     const uvs = [];
@@ -435,16 +528,17 @@ export class AC130Simulator {
     for (let ri = 0; ri < roads.length; ri++) {
       const r = roads[ri];
       if (!r.pts || r.pts.length < 2) continue;
-      const halfW = Math.max(2.4, (r.width || 6.4) * 0.56);
+      const halfW = Math.max(1.8, (r.width || 6.4) * 0.54);
+      const smoothPts = this._smoothRoadPolyline(r.pts);
 
-      // Densify polyline every ~3.6m so the asphalt ribbon hugs hills, valleys & bridges seamlessly
+      // Densify polyline every ~2.2m so asphalt ribbons drape cleanly across elevation without facets
       const dense = [];
-      for (let pi = 0; pi < r.pts.length - 1; pi++) {
-        const a = r.pts[pi];
-        const b = r.pts[pi + 1];
+      for (let pi = 0; pi < smoothPts.length - 1; pi++) {
+        const a = smoothPts[pi];
+        const b = smoothPts[pi + 1];
         const segLen = Math.hypot(b.x - a.x, b.z - a.z);
         if (segLen < 0.25) continue;
-        const steps = Math.max(1, Math.ceil(segLen / 3.6));
+        const steps = Math.max(1, Math.ceil(segLen / 2.2));
         for (let s = 0; s < steps; s++) {
           const t = s / steps;
           dense.push({
@@ -453,7 +547,7 @@ export class AC130Simulator {
           });
         }
       }
-      const lastPt = r.pts[r.pts.length - 1];
+      const lastPt = smoothPts[smoothPts.length - 1];
       dense.push({ x: lastPt.x, z: lastPt.z });
       if (dense.length < 2) continue;
 
@@ -466,26 +560,41 @@ export class AC130Simulator {
 
         if (i > 0) accLen += Math.hypot(cur.x - prev.x, cur.z - prev.z);
 
-        let tx = next.x - prev.x;
-        let tz = next.z - prev.z;
-        const tLen = Math.hypot(tx, tz);
-        if (tLen < 1e-4) { tx = 1; tz = 0; }
-        else { tx /= tLen; tz /= tLen; }
+        // Compute normalized incoming & outgoing segment normals for proper miter width compensation
+        let tx1 = cur.x - prev.x, tz1 = cur.z - prev.z;
+        let tx2 = next.x - cur.x, tz2 = next.z - cur.z;
+        const l1 = Math.hypot(tx1, tz1);
+        const l2 = Math.hypot(tx2, tz2);
+        if (l1 > 1e-4) { tx1 /= l1; tz1 /= l1; } else { tx1 = tx2; tz1 = tz2; }
+        if (l2 > 1e-4) { tx2 /= l2; tz2 /= l2; } else { tx2 = tx1; tz2 = tz1; }
+        if (Math.hypot(tx1, tz1) < 1e-4) { tx1 = 1; tz1 = 0; tx2 = 1; tz2 = 0; }
 
-        // Perpendicular right vector
-        const nx = -tz;
-        const nz = tx;
+        let nx = -(tz1 + tz2);
+        let nz = (tx1 + tx2);
+        const nLen = Math.hypot(nx, nz);
+        if (nLen < 1e-4) {
+          nx = -tz1;
+          nz = tx1;
+        } else {
+          nx /= nLen;
+          nz /= nLen;
+        }
+        // Prevent road width pinching on curved bends
+        const segNx = -tz1;
+        const segNz = tx1;
+        const miterDot = Math.max(0.68, nx * segNx + nz * segNz);
+        const effHalfW = halfW * Math.min(1.42, 1.0 / miterDot);
 
-        const lx = THREE.MathUtils.clamp(cur.x - nx * halfW, -maxHalfExtent, maxHalfExtent);
-        const lz = THREE.MathUtils.clamp(cur.z - nz * halfW, -maxHalfExtent, maxHalfExtent);
-        const rx = THREE.MathUtils.clamp(cur.x + nx * halfW, -maxHalfExtent, maxHalfExtent);
-        const rz = THREE.MathUtils.clamp(cur.z + nz * halfW, -maxHalfExtent, maxHalfExtent);
+        const lx = THREE.MathUtils.clamp(cur.x - nx * effHalfW, -maxHalfExtent, maxHalfExtent);
+        const lz = THREE.MathUtils.clamp(cur.z - nz * effHalfW, -maxHalfExtent, maxHalfExtent);
+        const rx = THREE.MathUtils.clamp(cur.x + nx * effHalfW, -maxHalfExtent, maxHalfExtent);
+        const rz = THREE.MathUtils.clamp(cur.z + nz * effHalfW, -maxHalfExtent, maxHalfExtent);
 
         const cY = this._getGroundHeight(cur.x, cur.z);
-        const lY = Math.max(cY - 0.35, this._getGroundHeight(lx, lz)) + 0.11;
-        const rY = Math.max(cY - 0.35, this._getGroundHeight(rx, rz)) + 0.11;
+        const lY = Math.max(cY - 0.30, this._getGroundHeight(lx, lz)) + yOffset;
+        const rY = Math.max(cY - 0.30, this._getGroundHeight(rx, rz)) + yOffset;
 
-        const vCoord = accLen / 16.0;
+        const vCoord = accLen / vRepeatLen;
         positions.push(lx, lY, lz, rx, rY, rz);
         uvs.push(0, vCoord, 1, vCoord);
         vertBase += 2;
@@ -509,15 +618,157 @@ export class AC130Simulator {
     geo.computeVertexNormals();
 
     const mat = new THREE.MeshLambertMaterial({
-      color: 0xb6b6b6,
-      map: this.assets.roadTex || null,
+      color: colorHex,
+      map: roadMapTex,
       transparent: true,
+      depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2
+      polygonOffsetFactor: polyFactor,
+      polygonOffsetUnits: polyFactor
     });
     const roadMesh = new THREE.Mesh(geo, mat);
     this.envGroup.add(roadMesh);
+  }
+
+  _buildRoadIntersections(roads, maxHalfExtent = 250) {
+    if (!Array.isArray(roads) || roads.length < 2 || !this.assets.roadInterTex) return;
+
+    // Cluster shared/crossing OSM road nodes within a 3m grid cell
+    const nodeBuckets = new Map();
+    for (let ri = 0; ri < roads.length; ri++) {
+      const r = roads[ri];
+      if (!r.pts || r.drivable === false) continue;
+      for (let pi = 0; pi < r.pts.length; pi++) {
+        const pt = r.pts[pi];
+        if (Math.abs(pt.x) > maxHalfExtent - 6 || Math.abs(pt.z) > maxHalfExtent - 6) continue;
+        const key = `${Math.round(pt.x / 3)},${Math.round(pt.z / 3)}`;
+        let b = nodeBuckets.get(key);
+        if (!b) {
+          b = { x: pt.x, z: pt.z, roads: new Set(), maxW: r.width || 5.0, dirX: 1, dirZ: 0 };
+          nodeBuckets.set(key, b);
+        }
+        b.roads.add(ri);
+        if ((r.width || 5.0) > b.maxW) {
+          b.maxW = r.width || 5.0;
+          const next = r.pts[Math.min(r.pts.length - 1, pi + 1)];
+          const prev = r.pts[Math.max(0, pi - 1)];
+          const dx = next.x - prev.x;
+          const dz = next.z - prev.z;
+          const dl = Math.hypot(dx, dz);
+          if (dl > 0.5) { b.dirX = dx / dl; b.dirZ = dz / dl; }
+        }
+      }
+    }
+
+    const junctions = [];
+    for (const b of nodeBuckets.values()) {
+      if (b.roads.size < 2) continue;
+      // Avoid overlapping pads within 9m of an already placed junction
+      let tooClose = false;
+      for (let j = 0; j < junctions.length; j++) {
+        if (Math.hypot(junctions[j].x - b.x, junctions[j].z - b.z) < 9.5) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) junctions.push(b);
+      if (junctions.length >= 64) break;
+    }
+    if (junctions.length === 0) return;
+
+    const padGeo = new THREE.PlaneGeometry(1, 1);
+    padGeo.rotateX(-Math.PI / 2);
+    const padMat = new THREE.MeshLambertMaterial({
+      color: 0xbcbcbc,
+      map: this.assets.roadInterTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4
+    });
+
+    for (let i = 0; i < junctions.length; i++) {
+      const j = junctions[i];
+      const sz = Math.max(7.2, j.maxW * 1.65);
+      const gy = this._getGroundHeight(j.x, j.z);
+      const pad = new THREE.Mesh(padGeo, padMat);
+      pad.scale.set(sz, 1, sz);
+      pad.position.set(j.x, gy + 0.21, j.z);
+      pad.rotation.y = -Math.atan2(j.dirZ, j.dirX);
+      this.envGroup.add(pad);
+    }
+  }
+
+  _scatterRoadStreetlights(roads, maxHalfExtent = 235) {
+    if (!Array.isArray(roads) || roads.length === 0) return;
+
+    const lampPts = [];
+    const maxLamps = 110;
+    for (let ri = 0; ri < roads.length && lampPts.length < maxLamps; ri++) {
+      const r = roads[ri];
+      if (!r.pts || r.pts.length < 2) continue;
+      const halfW = Math.max(2.8, (r.width || 6.0) * 0.58);
+      let acc = 12;
+      let sideToggle = ri % 2 === 0 ? 1 : -1;
+
+      for (let pi = 0; pi < r.pts.length - 1 && lampPts.length < maxLamps; pi++) {
+        const a = r.pts[pi];
+        const b = r.pts[pi + 1];
+        const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+        if (segLen < 1) continue;
+        const tx = (b.x - a.x) / segLen;
+        const tz = (b.z - a.z) / segLen;
+        const nx = -tz;
+        const nz = tx;
+
+        let d = acc;
+        while (d < segLen && lampPts.length < maxLamps) {
+          const px = a.x + tx * d + nx * (halfW + 0.85) * sideToggle;
+          const pz = a.z + tz * d + nz * (halfW + 0.85) * sideToggle;
+          if (
+            Math.abs(px) < maxHalfExtent &&
+            Math.abs(pz) < maxHalfExtent &&
+            !this._isBlockedByBuilding(px, pz, 1.8) &&
+            !this._isBlockedByWater(px, pz)
+          ) {
+            lampPts.push({ x: px, z: pz, nx: -nx * sideToggle, nz: -nz * sideToggle });
+          }
+          sideToggle = -sideToggle;
+          d += 28;
+        }
+        acc = Math.max(0, d - segLen);
+      }
+    }
+
+    if (lampPts.length === 0) return;
+
+    const poleMat = new THREE.MeshLambertMaterial({ color: 0x626262 });
+    const bulbMat = new THREE.MeshBasicMaterial({ color: 0xeaeaea });
+    const poles = new THREE.InstancedMesh(this.assets.geo.cyl8, poleMat, lampPts.length);
+    const bulbs = new THREE.InstancedMesh(this.assets.geo.box, bulbMat, lampPts.length);
+    const dummy = new THREE.Object3D();
+
+    for (let i = 0; i < lampPts.length; i++) {
+      const lp = lampPts[i];
+      const gy = this._getGroundHeight(lp.x, lp.z);
+      dummy.position.set(lp.x, gy + 3.4, lp.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(0.18, 6.8, 0.18);
+      dummy.updateMatrix();
+      poles.setMatrixAt(i, dummy.matrix);
+
+      // Streetlight cantilever arm & warm glowing lamp head leaning slightly over road
+      dummy.position.set(lp.x + lp.nx * 0.75, gy + 6.75, lp.z + lp.nz * 0.75);
+      dummy.rotation.set(0, Math.atan2(lp.nx, lp.nz), 0);
+      dummy.scale.set(0.32, 0.18, 1.25);
+      dummy.updateMatrix();
+      bulbs.setMatrixAt(i, dummy.matrix);
+    }
+
+    poles.instanceMatrix.needsUpdate = true;
+    bulbs.instanceMatrix.needsUpdate = true;
+    this.envGroup.add(poles, bulbs);
   }
 
   _scatterTerrainClutter(seedStart = 31337) {
@@ -1307,19 +1558,20 @@ export class AC130Simulator {
           }
         }
 
-        // Subtle graded earth shoulder underneath the 3D asphalt road ribbons
+        // Tight, subtle terrain heat under-tint directly beneath 3D road ribbons (prevents coarse vertex stair-stepping!)
         for (let s = 0; s < roadSegs.length; s++) {
           const rs = roadSegs[s];
-          const minX = Math.min(rs.x1, rs.x2) - rs.w - 2.5;
-          const maxX = Math.max(rs.x1, rs.x2) + rs.w + 2.5;
+          const pad = rs.w * 0.72;
+          const minX = Math.min(rs.x1, rs.x2) - pad;
+          const maxX = Math.max(rs.x1, rs.x2) + pad;
           if (x < minX || x > maxX) continue;
-          const minZ = Math.min(rs.z1, rs.z2) - rs.w - 2.5;
-          const maxZ = Math.max(rs.z1, rs.z2) + rs.w + 2.5;
+          const minZ = Math.min(rs.z1, rs.z2) - pad;
+          const maxZ = Math.max(rs.z1, rs.z2) + pad;
           if (z < minZ || z > maxZ) continue;
           const d = this._distToSegment(x, z, rs.x1, rs.z1, rs.x2, rs.z2);
-          if (d < rs.w + 2.2) {
-            const m = 1 - THREE.MathUtils.smoothstep(d, rs.w * 0.65, rs.w + 2.2);
-            heat = Math.max(heat, THREE.MathUtils.lerp(heat, 0.345, m * 0.78));
+          if (d < pad) {
+            const m = 1 - THREE.MathUtils.smoothstep(d, pad * 0.35, pad);
+            heat = Math.max(heat, THREE.MathUtils.lerp(heat, 0.30, m * 0.45));
           }
         }
 
@@ -1368,15 +1620,51 @@ export class AC130Simulator {
       })
     ));
 
-    // Crisp 3D asphalt road ribbons conforming to real-world elevation over OSM road centerlines
+    // Tiered, non-z-fighting high-res 3D asphalt road ribbons + intersection crosswalk pads + streetlights
     if (Array.isArray(osm.roads) && osm.roads.length > 0) {
-      const osmRibbonRoads = osm.roads.map((r) => ({
-        pts: r.pts,
-        width: r.drivable === false
-          ? Math.max(3.2, (r.width || 2.4) * 1.25)
-          : Math.max(5.4, (r.width || 3.8) * 1.48)
-      }));
-      this._buildRoadRibbons(osmRibbonRoads, 255);
+      const footPaths = [];
+      const minorStreets = [];
+      const majorArterials = [];
+      for (let ri = 0; ri < osm.roads.length; ri++) {
+        const r = osm.roads[ri];
+        if (!r.pts || r.pts.length < 2) continue;
+        if (r.drivable === false || (r.width || 3.8) < 3.0) {
+          footPaths.push({ pts: r.pts, width: Math.max(2.6, (r.width || 2.4) * 1.15), drivable: false });
+        } else if ((r.width || 3.8) < 4.7) {
+          minorStreets.push({ pts: r.pts, width: Math.max(5.4, (r.width || 3.8) * 1.48), drivable: true });
+        } else {
+          majorArterials.push({ pts: r.pts, width: Math.max(7.6, (r.width || 5.2) * 1.56), drivable: true });
+        }
+      }
+
+      if (footPaths.length > 0) {
+        this._buildRoadRibbons(footPaths, 255, {
+          yOffset: 0.08,
+          polyFactor: -1,
+          vRepeatLen: 14.0,
+          color: 0xa4a4a4,
+          texture: this.assets.roadMinorTex || this.assets.roadTex
+        });
+      }
+      if (minorStreets.length > 0) {
+        this._buildRoadRibbons(minorStreets, 255, {
+          yOffset: 0.13,
+          polyFactor: -2,
+          vRepeatLen: 18.0,
+          color: 0xb2b2b2,
+          texture: this.assets.roadMinorTex || this.assets.roadTex
+        });
+      }
+      if (majorArterials.length > 0) {
+        this._buildRoadRibbons(majorArterials, 255, {
+          yOffset: 0.18,
+          polyFactor: -3,
+          vRepeatLen: 22.0,
+          color: 0xc2c2c2,
+          texture: this.assets.roadTex
+        });
+      }
+      this._buildRoadIntersections([...majorArterials, ...minorStreets], 250);
     }
 
     const matRoofCool = new THREE.MeshLambertMaterial({
@@ -1568,6 +1856,16 @@ export class AC130Simulator {
     tops.instanceMatrix.needsUpdate = true;
     this.envGroup.add(trunks, lows, mids, tops);
 
+    // Scatter instanced roadside thermal streetlights along major OSM boulevards (avoiding buildings & water)
+    if (Array.isArray(osm.roads) && osm.roads.length > 0) {
+      const litRoads = osm.roads
+        .filter((r) => r.drivable !== false && (r.width || 3.8) >= 4.7)
+        .map((r) => ({ pts: r.pts, width: Math.max(7.6, (r.width || 5.2) * 1.56) }));
+      if (litRoads.length > 0) {
+        this._scatterRoadStreetlights(litRoads, 235);
+      }
+    }
+
     // Scatter rocky boulders & thermal scrub across open real-world terrain
     this._scatterTerrainClutter(55123);
 
@@ -1647,6 +1945,11 @@ export class AC130Simulator {
         title: 'SIKORSKY UH-60 BLACK HAWK (DUSTOFF 2-1)',
         desc: 'Swept-Tip 4-Blade Rotor, Sliding Troop Doors, Scanning Door Guns & Chin FLIR Ball, Pitching Stabilator, HIRSS Exhausts',
         dist: 23.0, targetY: 2.3
+      },
+      ac130: {
+        title: 'LOCKHEED AC-130H SPECTRE (SPECTRE 1-1)',
+        desc: 'Tapered 39m Hercules Wings w/ Drop Tanks & Flap Canoes, 4x Allison T56 Turboprops, Starboard 105mm/40mm/25mm Suite, Scanning Chin FLIR',
+        dist: 44.0, targetY: 2.2
       }
     }[key];
 
@@ -1661,6 +1964,10 @@ export class AC130Simulator {
       this.inspCurrentModel = { type: 'vehicle', m: this.assets.createTechnicalModel() };
     } else if (key === 'cargo') {
       this.inspCurrentModel = { type: 'vehicle', m: this.assets.createCargoTruckModel() };
+    } else if (key === 'ac130') {
+      const m = this.assets.createAC130Model();
+      m.root.position.y = 3.2;
+      this.inspCurrentModel = { type: 'ac130', m };
     } else {
       this.inspCurrentModel = { type: 'heli', m: this.assets.createBlackHawkModel() };
     }
@@ -1733,6 +2040,10 @@ export class AC130Simulator {
     this.playTimeSec = 0;
     this.regulationSnapshot = null;
     this.weaponIdx = 0;
+    this._cleanupFpvFlight(false);
+    this.fpvCooldowns = [0, 0, 0];
+    this.fpvDroneIdx = 0;
+    this.fpvReconZoom = false;
     this.weaponCooldowns = [0, 0, 0, 0, 0];
     for (let i = 0; i < 5; i++) {
       const b = document.getElementById(`btn-wpn-${i}`);
@@ -3591,26 +3902,44 @@ export class AC130Simulator {
     for (let i = 0; i < 5; i++) {
       if (this.weaponCooldowns[i] > 0) this.weaponCooldowns[i] = Math.max(0, this.weaponCooldowns[i] - dt);
     }
-
-    if (overdrive || infAmmo) {
-      // Overdrive & Infinite Ammo prevent 25mm barrel overheat completely
-      this.gatlingOverheated = false;
-      this.gatlingHeat = Math.max(0, this.gatlingHeat - dt * 1.4);
-    } else if (this.isFiring && this.weaponIdx === 2 && !this.gatlingOverheated) {
-      this.gatlingHeat = Math.min(1, this.gatlingHeat + dt * 0.28);
-      if (this.gatlingHeat >= 1) {
-        this.gatlingOverheated = true;
-        this._addRadio('FIRE CONTROL', '25mm GAU-12 barrel overheat — cooling down.');
-      }
-    } else {
-      this.gatlingHeat = Math.max(0, this.gatlingHeat - dt * (this.gatlingOverheated ? 0.34 : 0.24));
-      if (this.gatlingOverheated && this.gatlingHeat <= 0.25) {
-        this.gatlingOverheated = false;
-      }
+    for (let i = 0; i < this.fpvCooldowns.length; i++) {
+      if (this.fpvCooldowns[i] > 0) this.fpvCooldowns[i] = Math.max(0, this.fpvCooldowns[i] - dt);
     }
 
-    if (this.isFiring) {
-      this._fireWeapon();
+    if (this.fpvMode) {
+      if (this.fpvSignalLostTimer > 0) {
+        this.fpvSignalLostTimer = Math.max(0, this.fpvSignalLostTimer - dt);
+        if (this.fpvSignalLostTimer <= 0) {
+          this._finishFpvSignalLost();
+        }
+      } else if (this.fpvActive) {
+        this._updateFpvFlight(dt);
+      } else if (this.isFiring && !this.fpvActionLatch) {
+        this.fpvActionLatch = true;
+        this._launchFpvDrone();
+      }
+      this._updateFpvBombs(dt);
+    } else {
+      if (overdrive || infAmmo) {
+        // Overdrive & Infinite Ammo prevent 25mm barrel overheat completely
+        this.gatlingOverheated = false;
+        this.gatlingHeat = Math.max(0, this.gatlingHeat - dt * 1.4);
+      } else if (this.isFiring && this.weaponIdx === 2 && !this.gatlingOverheated) {
+        this.gatlingHeat = Math.min(1, this.gatlingHeat + dt * 0.28);
+        if (this.gatlingHeat >= 1) {
+          this.gatlingOverheated = true;
+          this._addRadio('FIRE CONTROL', '25mm GAU-12 barrel overheat — cooling down.');
+        }
+      } else {
+        this.gatlingHeat = Math.max(0, this.gatlingHeat - dt * (this.gatlingOverheated ? 0.34 : 0.24));
+        if (this.gatlingOverheated && this.gatlingHeat <= 0.25) {
+          this.gatlingOverheated = false;
+        }
+      }
+
+      if (this.isFiring) {
+        this._fireWeapon();
+      }
     }
 
     const aliveFriendlies = this.friendlies.filter((f) => f.alive && !f.boarded);
@@ -6447,6 +6776,792 @@ export class AC130Simulator {
   }
 
   /* -------------------------------------------------------------------
+     FPV DRONE COMMAND SUBSYSTEM (HYBRID OVERWATCH + DIRECT FPV PILOT)
+     ------------------------------------------------------------------- */
+  _selectFpvDrone(idx) {
+    if (!this.fpvMode) return;
+    if (this.fpvActive) return; // Lock selection while piloting an active FPV drone
+    const clamped = ((idx % FPV_DRONES.length) + FPV_DRONES.length) % FPV_DRONES.length;
+    this.fpvDroneIdx = clamped;
+    this.audio.playRelayClick();
+    for (let i = 0; i < FPV_DRONES.length; i++) {
+      const b = document.getElementById(`btn-fpv-${i}`);
+      if (b) b.classList.toggle('active', i === this.fpvDroneIdx);
+    }
+  }
+
+  _syncFpvModeUI() {
+    const inFpvFlight = Boolean(this.fpvMode && (this.fpvActive || this.fpvSignalLostTimer > 0));
+    document.getElementById('hud-top-bar')?.classList.toggle('hidden-ui', inFpvFlight);
+    document.getElementById('weapon-rail')?.classList.toggle('hidden-ui', this.fpvMode);
+    document.getElementById('fpv-rail')?.classList.toggle('hidden-ui', !this.fpvMode || inFpvFlight);
+    document.getElementById('fpv-osd')?.classList.toggle('hidden-ui', !inFpvFlight);
+    document.getElementById('hud-keybinds-wrap')?.classList.toggle('hidden-ui', inFpvFlight);
+
+    const kbBox = document.getElementById('hud-keybinds-box');
+    if (kbBox) {
+      if (this.fpvMode) {
+        kbBox.innerHTML =
+          '<div><span class="font-bold">LMB / SPACE</span> Launch FPV &nbsp;•&nbsp; <span class="font-bold">1-3 / WHEEL</span> Drone Type &nbsp;•&nbsp; <span class="font-bold">Z</span> Recon Zoom</div>' +
+          '<div><span class="font-bold">WASD / MOUSE</span> Slew &nbsp;•&nbsp; <span class="font-bold">TAB / RMB</span> WHOT/BHOT &nbsp;•&nbsp; <span class="font-bold">E</span> Waypoint &nbsp;•&nbsp; <span class="font-bold">P</span> Pause</div>';
+      } else {
+        kbBox.innerHTML =
+          '<div><span class="font-bold">LMB / SPACE</span> Fire &nbsp;•&nbsp; <span class="font-bold">1-5 / WHEEL</span> Weapons &nbsp;•&nbsp; <span class="font-bold">TAB / RMB</span> WHOT/BHOT</div>' +
+          '<div><span class="font-bold">WASD / MOUSE</span> Slew &nbsp;•&nbsp; <span class="font-bold">E</span> Waypoint &nbsp;•&nbsp; <span class="font-bold">P</span> Pause</div>';
+      }
+    }
+
+    for (let i = 0; i < FPV_DRONES.length; i++) {
+      const b = document.getElementById(`btn-fpv-${i}`);
+      if (b) b.classList.toggle('active', i === this.fpvDroneIdx);
+    }
+  }
+
+  _launchFpvDrone() {
+    if (!this.fpvMode || this.fpvActive || this.fpvSignalLostTimer > 0) return;
+    const spec = FPV_DRONES[this.fpvDroneIdx] || FPV_DRONES[0];
+    if (this.fpvCooldowns[spec.id] > 0) {
+      this.audio.playRelayClick();
+      return;
+    }
+
+    // Spawn the FPV drone ~86m back along the overhead camera sightline and ~58m above the aim target
+    // so the player immediately sees the target area dead-ahead with room to steer & dive!
+    const fromTargetToCam = this.camera.position.clone().sub(this.aimTarget);
+    fromTargetToCam.y = 0;
+    if (fromTargetToCam.lengthSq() < 1) fromTargetToCam.set(1, 0, 1);
+    fromTargetToCam.normalize();
+
+    const spawnBack = spec.isBomber ? 72 : 90;
+    const spawnAlt = spec.isBomber ? 56 : 62;
+    const spawnX = THREE.MathUtils.clamp(this.aimTarget.x + fromTargetToCam.x * spawnBack, -235, 235);
+    const spawnZ = THREE.MathUtils.clamp(this.aimTarget.z + fromTargetToCam.z * spawnBack, -235, 235);
+    const spawnGround = this._getGroundHeight(spawnX, spawnZ);
+    const spawnY = Math.max(spawnGround + 24, this.aimTarget.y + spawnAlt);
+    const pos = new THREE.Vector3(spawnX, spawnY, spawnZ);
+
+    const lookTarget = this.aimTarget.clone();
+    if (spec.isBomber) lookTarget.y += 26; // Bomber starts slightly more level for overhead drop runs
+    const dir = lookTarget.sub(pos).normalize();
+    const yaw = Math.atan2(-dir.x, -dir.z);
+    const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(dir.y, -0.94, 0.94)), -1.15, 0.45);
+
+    this.fpvActive = {
+      spec,
+      pos,
+      vel: dir.clone().multiplyScalar(spec.cruiseSpeed),
+      yaw,
+      pitch,
+      roll: 0,
+      targetRoll: 0,
+      throttle: 0.55,
+      speed: spec.cruiseSpeed,
+      battery: spec.batteryLife,
+      maxBattery: spec.batteryLife,
+      ammo: spec.ammo,
+      dropCd: 0.25,
+      age: 0,
+      targetPt: this.aimTarget.clone(),
+      boosting: false,
+      rssi: 98,
+      rtbTimer: -1,
+      ccipPos: null
+    };
+
+    this.stats.roundsFired++;
+    this.camera.near = 0.15;
+    this.camera.fov = spec.fov;
+    this.camera.rotation.order = 'YXZ';
+    this.camera.updateProjectionMatrix();
+
+    if (this.fpvCockpitRig) {
+      this.fpvCockpitRig.root.visible = true;
+      if (this.fpvCockpitRig.fuzeGroup) {
+        this.fpvCockpitRig.fuzeGroup.visible = !spec.isBomber;
+      }
+    }
+
+    document.getElementById('fpv-signal-lost')?.classList.add('hidden-ui');
+    this._syncFpvModeUI();
+    this._updateFpvOsdDOM();
+
+    this.audio.playFpvLaunch();
+    this.audio.startFpvMotor(spec.isBomber);
+    this._addRadio('FPV UPLINK', `${spec.name} airborne — live video link locked.`);
+  }
+
+  _steerFpvByPixels(dx, dy) {
+    const fpv = this.fpvActive;
+    if (!fpv) return;
+    const sens = fpv.spec.isBomber ? 0.0024 : 0.0031;
+    fpv.yaw -= dx * sens;
+    fpv.pitch = THREE.MathUtils.clamp(fpv.pitch - dy * sens, -1.32, 0.62);
+    // Natural banked turn feel into horizontal steering
+    fpv.targetRoll = THREE.MathUtils.clamp(fpv.targetRoll - dx * 0.011, -0.68, 0.68);
+  }
+
+  _computeBomberCcip(fpv) {
+    // Predict ballistic ground impact of a mortar bomb dropped from fpv.pos with fpv.vel & gravity 26 m/s^2
+    const g = 26.0;
+    const simPos = fpv.pos.clone();
+    simPos.y -= 0.8;
+    const vx = fpv.vel.x * 0.88;
+    const vz = fpv.vel.z * 0.88;
+    let vy = Math.min(0, fpv.vel.y * 0.5) - 2.0;
+    const step = 0.08;
+    for (let s = 0; s < 55; s++) {
+      vy -= g * step;
+      simPos.x += vx * step;
+      simPos.y += vy * step;
+      simPos.z += vz * step;
+      const gy = this._getGroundHeight(simPos.x, simPos.z);
+      if (simPos.y <= gy + 0.15) {
+        simPos.y = gy + 0.18;
+        return simPos;
+      }
+    }
+    simPos.y = this._getGroundHeight(simPos.x, simPos.z) + 0.18;
+    return simPos;
+  }
+
+  _updateFpvFlight(dt) {
+    const fpv = this.fpvActive;
+    if (!fpv) return;
+    const spec = fpv.spec;
+    fpv.age += dt;
+    if (fpv.dropCd > 0) fpv.dropCd = Math.max(0, fpv.dropCd - dt);
+
+    // Keyboard throttle & optional fine yaw assist
+    if (this.keys['KeyW'] || this.keys['ArrowUp']) {
+      fpv.throttle = Math.min(1.0, fpv.throttle + dt * 0.85);
+    }
+    if (this.keys['KeyS'] || this.keys['ArrowDown']) {
+      fpv.throttle = Math.max(0.0, fpv.throttle - dt * 0.95);
+    }
+    if (this.keys['KeyA'] || this.keys['ArrowLeft']) {
+      fpv.yaw += dt * 1.45;
+      fpv.targetRoll = Math.min(0.52, fpv.targetRoll + dt * 2.4);
+    }
+    if (this.keys['KeyD'] || this.keys['ArrowRight']) {
+      fpv.yaw -= dt * 1.45;
+      fpv.targetRoll = Math.max(-0.52, fpv.targetRoll - dt * 2.4);
+    }
+
+    fpv.boosting = Boolean(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
+    const baseSpeed = THREE.MathUtils.lerp(spec.minSpeed, spec.cruiseSpeed * 1.25, fpv.throttle);
+    const targetSpeed = fpv.boosting ? spec.maxSpeed : baseSpeed;
+    fpv.speed = THREE.MathUtils.lerp(fpv.speed, targetSpeed, dt * 4.5);
+
+    // Decay bank roll smoothly back to level
+    fpv.targetRoll = THREE.MathUtils.lerp(fpv.targetRoll, 0, dt * 5.2);
+    fpv.roll = THREE.MathUtils.lerp(fpv.roll, fpv.targetRoll, dt * 8.5);
+
+    // Forward flight vector for YXZ Euler orientation
+    const cosP = Math.cos(fpv.pitch);
+    const fwdX = -Math.sin(fpv.yaw) * cosP;
+    const fwdY = Math.sin(fpv.pitch);
+    const fwdZ = -Math.cos(fpv.yaw) * cosP;
+
+    fpv.vel.set(fwdX * fpv.speed, fwdY * fpv.speed, fwdZ * fpv.speed);
+    fpv.pos.addScaledVector(fpv.vel, dt);
+
+    // Keep drone inside the combat airspace softly
+    const maxR = 248;
+    if (Math.abs(fpv.pos.x) > maxR) fpv.pos.x = Math.sign(fpv.pos.x) * maxR;
+    if (Math.abs(fpv.pos.z) > maxR) fpv.pos.z = Math.sign(fpv.pos.z) * maxR;
+    const groundY = this._getGroundHeight(fpv.pos.x, fpv.pos.z);
+    if (fpv.pos.y > groundY + 195) {
+      fpv.pos.y = groundY + 195;
+      if (fpv.pitch > 0) fpv.pitch *= 0.9;
+    }
+
+    // Battery & realistic RSSI signal degradation (low AGL + long range)
+    const drainRate = fpv.boosting ? 1.85 : (0.72 + fpv.throttle * 0.42);
+    fpv.battery = Math.max(0, fpv.battery - dt * drainRate);
+    const agl = Math.max(0, fpv.pos.y - groundY);
+    const distFromCenter = Math.hypot(fpv.pos.x - this.orbitCenter.x, fpv.pos.z - this.orbitCenter.z);
+    const lowAltPenalty = agl < 14 ? (1 - agl / 14) * 38 : 0;
+    const rangePenalty = distFromCenter > 155 ? ((distFromCenter - 155) / 95) * 34 : 0;
+    const flicker = Math.sin(this.elapsed * 19.3) * 2.5;
+    fpv.rssi = THREE.MathUtils.clamp(Math.round(100 - lowAltPenalty - rangePenalty + flicker), 12, 100);
+
+    // Update continuous brushless motor audio pitch
+    const speedNorm = THREE.MathUtils.clamp((fpv.speed - spec.minSpeed) / Math.max(1, spec.maxSpeed - spec.minSpeed), 0, 1);
+    this.audio.updateFpvMotor(speedNorm, fpv.boosting);
+
+    // Spin cockpit propellers & add subtle high-speed vibration
+    if (this.fpvCockpitRig && this.fpvCockpitRig.root.visible) {
+      const spinRate = fpv.boosting ? 76 : (38 + speedNorm * 28);
+      for (let i = 0; i < this.fpvCockpitRig.props.length; i++) {
+        this.fpvCockpitRig.props[i].rotation.y += dt * spinRate * (i === 0 ? 1 : -1);
+      }
+      const vib = fpv.boosting ? 0.0045 : 0.0018;
+      this.fpvCockpitRig.root.position.set(
+        (Math.random() - 0.5) * vib,
+        (Math.random() - 0.5) * vib,
+        0
+      );
+    }
+
+    // Bomber Quad CCIP ground impact marker + auto-RTB countdown after last bomb
+    if (spec.isBomber) {
+      fpv.ccipPos = this._computeBomberCcip(fpv);
+      if (this.fpvCcipRing) {
+        this.fpvCcipRing.group.visible = fpv.ammo > 0;
+        if (fpv.ammo > 0 && fpv.ccipPos) {
+          this.fpvCcipRing.group.position.copy(fpv.ccipPos);
+          this.fpvCcipRing.outer.rotation.z += dt * 1.4;
+          const pulse = 1 + Math.sin(this.elapsed * 8) * 0.08;
+          this.fpvCcipRing.outer.scale.setScalar(3.4 * pulse);
+        }
+      }
+      if (fpv.rtbTimer > 0) {
+        fpv.rtbTimer -= dt;
+        if (fpv.rtbTimer <= 0) {
+          this._recallActiveFpv('PAYLOAD EXPENDED — BOMBER RTB');
+          return;
+        }
+      }
+    } else if (this.fpvCcipRing) {
+      this.fpvCcipRing.group.visible = false;
+    }
+
+    // Manual fire / drop trigger
+    if (this.isFiring && !this.fpvActionLatch) {
+      this.fpvActionLatch = true;
+      this._triggerFpvAction();
+      if (!this.fpvActive) return;
+    }
+
+    // Battery depletion
+    if (fpv.battery <= 0) {
+      if (spec.isBomber) {
+        this._recallActiveFpv('BATTERY DEPLETED — EMERGENCY RTB');
+      } else {
+        this._detonateActiveFpv('BATTERY DEPLETED — AUTO-DETONATION', spec.isAirburst);
+      }
+      return;
+    }
+
+    // Collision / impact detection with terrain, buildings, vehicles & enemies
+    let hit = false;
+    let hitReason = 'IMPACT CONFIRMED';
+
+    if (agl <= 1.25) {
+      hit = true;
+      hitReason = spec.isBomber ? 'TERRAIN COLLISION — AIRFRAME LOST' : 'GROUND IMPACT CONFIRMED';
+    }
+
+    if (!hit) {
+      for (let i = 0; i < this.vehicles.length; i++) {
+        const v = this.vehicles[i];
+        if (!v.alive) continue;
+        if (v.pos.distanceTo(fpv.pos) < 3.9) {
+          hit = true;
+          hitReason = 'DIRECT VEHICLE STRIKE!';
+          break;
+        }
+      }
+    }
+
+    if (!hit && !spec.isBomber) {
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (!e.alive) continue;
+        const dx = e.pos.x - fpv.pos.x;
+        const dy = (e.pos.y + 1.0) - fpv.pos.y;
+        const dz = e.pos.z - fpv.pos.z;
+        if (dx * dx + dy * dy + dz * dz < 6.2) {
+          hit = true;
+          hitReason = 'DIRECT HOSTILE IMPACT!';
+          break;
+        }
+      }
+    }
+
+    if (!hit) {
+      for (let i = 0; i < this.buildings.length; i++) {
+        const b = this.buildings[i];
+        if (b.destroyed) continue;
+        const bGy = this._getGroundHeight(b.x, b.z);
+        if (fpv.pos.y <= bGy + (b.height || 8) + 0.9) {
+          if (this._distanceToBuilding(fpv.pos.x, fpv.pos.z, b) < 1.35) {
+            hit = true;
+            hitReason = spec.isBomber ? 'STRUCTURE COLLISION — AIRFRAME LOST' : 'STRUCTURE STRIKE!';
+            break;
+          }
+        }
+      }
+    }
+
+    if (hit) {
+      if (spec.isBomber) {
+        if (fpv.ammo > 0) {
+          this._detonateActiveFpv(hitReason, false);
+        } else {
+          this._recallActiveFpv(hitReason);
+        }
+      } else {
+        this._detonateActiveFpv(hitReason, false);
+      }
+      return;
+    }
+
+    this._updateFpvOsdDOM();
+  }
+
+  _triggerFpvAction() {
+    const fpv = this.fpvActive;
+    if (!fpv) return;
+    if (fpv.spec.isBomber) {
+      this._dropFpvMortarBomb();
+    } else if (fpv.spec.isAirburst) {
+      this._detonateActiveFpv('AIRBURST FRAG DETONATION!', true);
+    } else {
+      this._detonateActiveFpv('MANUAL DETONATION CONFIRMED', false);
+    }
+  }
+
+  _dropFpvMortarBomb() {
+    const fpv = this.fpvActive;
+    if (!fpv || !fpv.spec.isBomber || fpv.ammo <= 0 || fpv.dropCd > 0) return;
+
+    const spec = fpv.spec;
+    fpv.ammo--;
+    fpv.dropCd = spec.dropCooldown || 0.45;
+    this.audio.playFpvBombDrop();
+
+    const mesh = typeof this.assets.createMortarBombMesh === 'function'
+      ? this.assets.createMortarBombMesh()
+      : new THREE.Mesh(this.assets.geo.box, new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    const dropPos = fpv.pos.clone();
+    dropPos.y -= 0.8;
+    mesh.position.copy(dropPos);
+    this.fxGroup.add(mesh);
+
+    const bombVel = new THREE.Vector3(
+      fpv.vel.x * 0.88,
+      Math.min(0, fpv.vel.y * 0.5) - 2.0,
+      fpv.vel.z * 0.88
+    );
+
+    this.fpvBombs.push({
+      pos: dropPos,
+      vel: bombVel,
+      mesh,
+      age: 0,
+      weapon: {
+        id: 1,
+        impactSoundId: spec.impactSoundId,
+        short: 'MORTAR',
+        radius: spec.radius,
+        damage: spec.damage,
+        vehDamageMult: spec.vehDamageMult,
+        structMult: spec.structMult,
+        shake: spec.shake,
+        agc: spec.agc,
+        isDrone: true
+      }
+    });
+
+    this._addRadio('BOMBER QUAD', `Mortar away! (${fpv.ammo}/${spec.ammo} remaining)`);
+    if (fpv.ammo <= 0) {
+      fpv.rtbTimer = 1.45;
+    }
+    this._updateFpvOsdDOM();
+  }
+
+  _updateFpvBombs(dt) {
+    const g = 26.0;
+    for (let i = this.fpvBombs.length - 1; i >= 0; i--) {
+      const b = this.fpvBombs[i];
+      b.age += dt;
+      b.vel.y -= g * dt;
+      b.pos.addScaledVector(b.vel, dt);
+      b.mesh.position.copy(b.pos);
+
+      // Point mortar nose downward along velocity vector
+      const vLen = b.vel.length();
+      if (vLen > 0.5) {
+        b.mesh.lookAt(b.pos.clone().add(b.vel));
+        b.mesh.rotateX(-Math.PI / 2);
+      }
+
+      const gy = this._getGroundHeight(b.pos.x, b.pos.z);
+      let hit = b.pos.y <= gy + 0.25 || b.age > 9.0;
+      if (!hit) {
+        for (let vi = 0; vi < this.vehicles.length; vi++) {
+          const v = this.vehicles[vi];
+          if (v.alive && v.pos.distanceTo(b.pos) < 3.2) { hit = true; break; }
+        }
+      }
+      if (!hit) {
+        for (let bi = 0; bi < this.buildings.length; bi++) {
+          const bld = this.buildings[bi];
+          if (bld.destroyed) continue;
+          const bGy = this._getGroundHeight(bld.x, bld.z);
+          if (b.pos.y <= bGy + (bld.height || 8) + 0.5 && this._distanceToBuilding(b.pos.x, b.pos.z, bld) < 0.8) {
+            hit = true;
+            break;
+          }
+        }
+      }
+
+      if (hit) {
+        b.pos.y = Math.max(b.pos.y, gy + 0.15);
+        this.fxGroup.remove(b.mesh);
+        this.fpvBombs.splice(i, 1);
+        this._triggerExplosion(b.pos, b.weapon);
+      }
+    }
+  }
+
+  _detonateActiveFpv(reason = 'IMPACT CONFIRMED', isAirburst = false) {
+    const fpv = this.fpvActive;
+    if (!fpv) return;
+    const spec = fpv.spec;
+    const detPos = fpv.pos.clone();
+    const gy = this._getGroundHeight(detPos.x, detPos.z);
+    if (!isAirburst) {
+      detPos.y = Math.max(detPos.y, gy + 0.25);
+    }
+
+    // Center overhead Recon Overwatch near the strike zone so player sees the aftermath immediately!
+    this.aimTarget.set(
+      THREE.MathUtils.clamp(detPos.x, -175, 175),
+      gy,
+      THREE.MathUtils.clamp(detPos.z, -175, 175)
+    );
+
+    this.fpvCooldowns[spec.id] = spec.cooldown;
+    this.fpvActive = null;
+    this.audio.stopFpvMotor();
+    this.audio.playFpvStaticBurst();
+
+    if (this.fpvCockpitRig) this.fpvCockpitRig.root.visible = false;
+    if (this.fpvCcipRing) this.fpvCcipRing.group.visible = false;
+    if (this.orbitGunship) this.orbitGunship.root.visible = false;
+
+    this._triggerExplosion(detPos, {
+      id: spec.isAirburst ? 1 : 0,
+      impactSoundId: spec.impactSoundId,
+      short: spec.short,
+      radius: spec.radius,
+      damage: spec.damage,
+      vehDamageMult: spec.vehDamageMult,
+      structMult: spec.structMult,
+      shake: spec.shake,
+      agc: spec.agc,
+      isAirburst: Boolean(isAirburst && (detPos.y - gy) > 2.2),
+      isDrone: true
+    });
+
+    this.fpvSignalLostTimer = 0.58;
+    const lostEl = document.getElementById('fpv-signal-lost');
+    const titleEl = document.getElementById('fpv-lost-title');
+    const subEl = document.getElementById('fpv-lost-sub');
+    if (titleEl) titleEl.textContent = 'SIGNAL LOST';
+    if (subEl) subEl.textContent = `${reason} — RECONNECTING OVERWATCH UAV...`;
+    if (lostEl) lostEl.classList.remove('hidden-ui');
+    this._addRadio('FPV UPLINK', `${spec.short}: ${reason}`);
+  }
+
+  _recallActiveFpv(reason = 'LINK TERMINATED — RETURNING TO OVERWATCH') {
+    const fpv = this.fpvActive;
+    if (!fpv) return;
+    const spec = fpv.spec;
+    // Partial cooldown refund when recalling a Bomber Quad with leftover mortars
+    const refundMult = (spec.isBomber && fpv.ammo > 0) ? 0.45 : 0.75;
+    this.fpvCooldowns[spec.id] = Math.max(0.6, spec.cooldown * refundMult);
+    this.fpvActive = null;
+    this.audio.stopFpvMotor();
+    this.audio.playFpvStaticBurst();
+
+    if (this.fpvCockpitRig) this.fpvCockpitRig.root.visible = false;
+    if (this.fpvCcipRing) this.fpvCcipRing.group.visible = false;
+    if (this.orbitGunship) this.orbitGunship.root.visible = false;
+
+    this.fpvSignalLostTimer = 0.30;
+    const lostEl = document.getElementById('fpv-signal-lost');
+    const titleEl = document.getElementById('fpv-lost-title');
+    const subEl = document.getElementById('fpv-lost-sub');
+    if (titleEl) titleEl.textContent = 'LINK DISCONNECTED';
+    if (subEl) subEl.textContent = reason;
+    if (lostEl) lostEl.classList.remove('hidden-ui');
+    this._addRadio('FPV UPLINK', reason);
+  }
+
+  _finishFpvSignalLost() {
+    this.fpvSignalLostTimer = 0;
+    this.camera.near = 1.5;
+    this.camera.rotation.order = 'XYZ';
+    this.currentFov = this.fpvReconZoom ? 18 : 34;
+    this.camera.fov = this.currentFov;
+    this.camera.updateProjectionMatrix();
+    document.getElementById('fpv-signal-lost')?.classList.add('hidden-ui');
+    this._syncFpvModeUI();
+  }
+
+  _cleanupFpvFlight(keepBombs = false) {
+    this.audio.stopFpvMotor();
+    this.fpvActive = null;
+    this.fpvSignalLostTimer = 0;
+    this.fpvActionLatch = false;
+    if (this.fpvCockpitRig) this.fpvCockpitRig.root.visible = false;
+    if (this.fpvCcipRing) this.fpvCcipRing.group.visible = false;
+    if (this.orbitGunship) this.orbitGunship.root.visible = false;
+    if (!keepBombs && this.fpvBombs.length > 0) {
+      for (const b of this.fpvBombs) this.fxGroup.remove(b.mesh);
+      this.fpvBombs = [];
+    }
+    if (this.camera) {
+      this.camera.near = 1.5;
+      this.camera.rotation.order = 'XYZ';
+      this.camera.updateProjectionMatrix();
+    }
+    if (this.flirMaterial && this.flirMaterial.uniforms) {
+      if (this.flirMaterial.uniforms.uFpvAnalog) this.flirMaterial.uniforms.uFpvAnalog.value = 0;
+      if (this.flirMaterial.uniforms.uFpvStatic) this.flirMaterial.uniforms.uFpvStatic.value = 0;
+      if (this.flirMaterial.uniforms.uFpvSignalLost) this.flirMaterial.uniforms.uFpvSignalLost.value = 0;
+    }
+    document.getElementById('fpv-signal-lost')?.classList.add('hidden-ui');
+    document.getElementById('fpv-osd')?.classList.add('hidden-ui');
+  }
+
+  _updateFpvOsdDOM() {
+    const fpv = this.fpvActive;
+    if (!fpv) return;
+    const spec = fpv.spec;
+    const gy = this._getGroundHeight(fpv.pos.x, fpv.pos.z);
+    const agl = Math.max(0, Math.round(fpv.pos.y - gy));
+    const batPct = Math.round((fpv.battery / Math.max(1, fpv.maxBattery)) * 100);
+    const volts = (13.2 + (batPct / 100) * 3.6).toFixed(1);
+
+    const typeEl = document.getElementById('fpv-osd-type');
+    if (typeEl) typeEl.textContent = spec.name;
+
+    const rssiEl = document.getElementById('fpv-osd-rssi');
+    if (rssiEl) {
+      rssiEl.textContent = fpv.rssi < 45 ? `⚠ LOW RSSI ${fpv.rssi}%` : `RSSI ${fpv.rssi}%`;
+      rssiEl.className = fpv.rssi < 45 ? 'text-red-400 font-bold pulse-warn' : 'text-emerald-200';
+    }
+
+    const camEl = document.getElementById('fpv-osd-cam');
+    if (camEl) {
+      camEl.textContent = this.fpvThermalCam
+        ? `CAM: FLIR ${this.isBlackHot ? 'BHOT' : 'WHOT'} [C]`
+        : 'CAM: ANALOG [C]';
+    }
+
+    const spdEl = document.getElementById('fpv-osd-spd');
+    if (spdEl) spdEl.textContent = fpv.boosting ? `⚡ BOOST ${Math.round(fpv.speed)} m/s` : `SPD ${Math.round(fpv.speed)} m/s`;
+
+    const aglEl = document.getElementById('fpv-osd-agl');
+    if (aglEl) aglEl.textContent = `AGL ${agl}m`;
+
+    const batEl = document.getElementById('fpv-osd-bat');
+    if (batEl) {
+      batEl.textContent = `BAT ${volts}V ${batPct}%`;
+      batEl.className = batPct < 25 ? 'text-red-400 font-bold pulse-warn' : 'text-emerald-300 font-bold';
+    }
+
+    const payEl = document.getElementById('fpv-osd-payload');
+    if (payEl) {
+      if (spec.isBomber) {
+        payEl.textContent = fpv.ammo > 0 ? `MORTARS ${fpv.ammo}/${spec.ammo}` : 'WINCHESTER — RTB';
+      } else if (spec.isAirburst) {
+        payEl.textContent = 'AIRBURST ARMED';
+      } else {
+        payEl.textContent = 'HEAT WARHEAD ARMED';
+      }
+    }
+
+    const actEl = document.getElementById('fpv-osd-action-hint');
+    if (actEl) {
+      actEl.textContent = spec.isBomber
+        ? `LMB/SPACE Drop Mortar (${fpv.ammo}/${spec.ammo})`
+        : (spec.isAirburst ? 'LMB/SPACE Airburst' : 'LMB/SPACE Detonate');
+    }
+  }
+
+  _drawFpvOverwatchReticle(ctx, w, h, cx, cy, fg, dim) {
+    const spec = FPV_DRONES[this.fpvDroneIdx] || FPV_DRONES[0];
+    const cd = this.fpvCooldowns[spec.id] || 0;
+    const col = this.isBlackHot ? 'rgba(14,116,144,0.92)' : 'rgba(103,232,249,0.95)';
+
+    ctx.save();
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.lineWidth = 1.7;
+
+    // Outer UAV Recon target designator corners
+    const b = 48;
+    const k = 15;
+    ctx.beginPath();
+    ctx.moveTo(cx - b, cy - b + k); ctx.lineTo(cx - b, cy - b); ctx.lineTo(cx - b + k, cy - b);
+    ctx.moveTo(cx + b - k, cy - b); ctx.lineTo(cx + b, cy - b); ctx.lineTo(cx + b, cy - b + k);
+    ctx.moveTo(cx - b, cy + b - k); ctx.lineTo(cx - b, cy + b); ctx.lineTo(cx - b + k, cy + b);
+    ctx.moveTo(cx + b - k, cy + b); ctx.lineTo(cx + b, cy + b); ctx.lineTo(cx + b, cy + b - k);
+    ctx.stroke();
+
+    // Inner diamond + crosshairs
+    ctx.beginPath();
+    ctx.moveTo(cx - 88, cy); ctx.lineTo(cx - 18, cy);
+    ctx.moveTo(cx + 18, cy); ctx.lineTo(cx + 88, cy);
+    ctx.moveTo(cx, cy - 72); ctx.lineTo(cx, cy - 18);
+    ctx.moveTo(cx, cy + 18); ctx.lineTo(cx, cy + 72);
+    ctx.moveTo(cx, cy - 9); ctx.lineTo(cx + 9, cy); ctx.lineTo(cx, cy + 9); ctx.lineTo(cx - 9, cy); ctx.closePath();
+    ctx.stroke();
+
+    if (cd > 0) {
+      const pct = 1 - cd / Math.max(0.1, spec.cooldown);
+      ctx.strokeStyle = dim;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 26, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 26, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.font = 'bold 11px "Share Tech Mono", monospace';
+    ctx.textAlign = 'center';
+    const statusTxt = cd > 0.05
+      ? `PREPPING ${spec.short} (${cd.toFixed(1)}s)`
+      : `CLICK / SPACE — LAUNCH ${spec.name}`;
+    ctx.fillText(statusTxt, cx, cy + 72);
+    ctx.restore();
+  }
+
+  _drawFpvFlightReticle(ctx, w, h, cx, cy) {
+    const fpv = this.fpvActive;
+    if (!fpv) return;
+    const isThermalBhot = this.fpvThermalCam && this.isBlackHot;
+    const fg = isThermalBhot ? 'rgba(14,20,16,0.92)' : 'rgba(235,255,244,0.92)';
+    const accent = isThermalBhot ? 'rgba(14,116,144,0.95)' : 'rgba(103,232,249,0.95)';
+    const warn = 'rgba(251,191,36,0.95)';
+
+    ctx.save();
+    ctx.strokeStyle = fg;
+    ctx.fillStyle = fg;
+    ctx.lineWidth = 1.6;
+
+    // 1. Artificial Horizon & Pitch Ladder (rotated by -fpv.roll, shifted by fpv.pitch)
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-fpv.roll);
+    const pitchPxPerRad = h * 0.42;
+    const pitchOff = fpv.pitch * pitchPxPerRad;
+
+    // Horizon line
+    ctx.strokeStyle = isThermalBhot ? 'rgba(14,20,16,0.48)' : 'rgba(235,255,244,0.48)';
+    ctx.beginPath();
+    ctx.moveTo(-115, pitchOff); ctx.lineTo(-34, pitchOff);
+    ctx.moveTo(34, pitchOff); ctx.lineTo(115, pitchOff);
+    ctx.stroke();
+
+    // +/- 15° and 30° pitch rungs
+    ctx.font = '10px "Share Tech Mono", monospace';
+    ctx.textAlign = 'left';
+    for (const deg of [-30, -15, 15, 30]) {
+      const yR = pitchOff - THREE.MathUtils.degToRad(deg) * pitchPxPerRad;
+      if (Math.abs(yR) > h * 0.34) continue;
+      ctx.beginPath();
+      ctx.moveTo(-48, yR); ctx.lineTo(-22, yR);
+      ctx.moveTo(22, yR); ctx.lineTo(48, yR);
+      ctx.stroke();
+      ctx.fillText(`${deg > 0 ? '+' : ''}${deg}`, 52, yR + 3);
+    }
+    ctx.restore();
+
+    // 2. Center FPV Flight Crosshair / Flight-Path Vector
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 7, 0, Math.PI * 2);
+    ctx.moveTo(cx - 24, cy); ctx.lineTo(cx - 10, cy);
+    ctx.moveTo(cx + 10, cy); ctx.lineTo(cx + 24, cy);
+    ctx.moveTo(cx, cy - 16); ctx.lineTo(cx, cy - 8);
+    ctx.stroke();
+
+    // 3. Bomber Quad projected CCIP HUD indicator
+    if (fpv.spec.isBomber && fpv.ccipPos && fpv.ammo > 0) {
+      const p = fpv.ccipPos.clone().project(this.camera);
+      if (p.z < 1) {
+        const bx = (p.x * 0.5 + 0.5) * w;
+        const by = (-p.y * 0.5 + 0.5) * h;
+        ctx.strokeStyle = warn;
+        ctx.fillStyle = warn;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(bx, by, 14, 0, Math.PI * 2);
+        ctx.moveTo(bx - 20, by); ctx.lineTo(bx - 8, by);
+        ctx.moveTo(bx + 8, by); ctx.lineTo(bx + 20, by);
+        ctx.stroke();
+        ctx.font = 'bold 10px "Share Tech Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('DROP CCIP', bx, by + 25);
+      }
+    }
+
+    // 4. Live Friendly Alpha Squad IFF markers (prevents blue-on-blue during low passes!)
+    ctx.font = 'bold 10px "Share Tech Mono", monospace';
+    ctx.textAlign = 'center';
+    for (const f of this.friendlies) {
+      if (!f.alive || f.boarded) continue;
+      const fp = new THREE.Vector3(f.pos.x, f.pos.y + 2.2, f.pos.z).project(this.camera);
+      if (fp.z >= 1) continue;
+      const fx = (fp.x * 0.5 + 0.5) * w;
+      const fy = (-fp.y * 0.5 + 0.5) * h;
+      if (fx < 10 || fx > w - 10 || fy < 10 || fy > h - 10) continue;
+      ctx.strokeStyle = 'rgba(52,211,153,0.95)';
+      ctx.fillStyle = 'rgba(52,211,153,0.95)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(fx, fy - 8); ctx.lineTo(fx + 8, fy); ctx.lineTo(fx, fy + 8); ctx.lineTo(fx - 8, fy);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.fillText('ALLY', fx, fy - 11);
+    }
+
+    // 5. Overwatch launch sector marker (TGT) so player always knows where they launched toward
+    const tp = new THREE.Vector3(fpv.targetPt.x, fpv.targetPt.y + 1.5, fpv.targetPt.z).project(this.camera);
+    if (tp.z < 1) {
+      const tx = (tp.x * 0.5 + 0.5) * w;
+      const ty = (-tp.y * 0.5 + 0.5) * h;
+      if (tx > 12 && tx < w - 12 && ty > 12 && ty < h - 12) {
+        ctx.strokeStyle = accent;
+        ctx.fillStyle = accent;
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(tx - 9, ty - 9, 18, 18);
+        ctx.fillText('TGT', tx, ty - 12);
+      }
+    }
+
+    // 6. Live orbiting AC-130H Mothership ("SPECTRE 1-1") sky marker when in view
+    if (this.orbitGunship && this.orbitGunship.root.visible) {
+      const gPos = this.orbitGunship.root.position;
+      const gp = gPos.clone().project(this.camera);
+      if (gp.z < 1) {
+        const gx = (gp.x * 0.5 + 0.5) * w;
+        const gy = (-gp.y * 0.5 + 0.5) * h;
+        if (gx > 16 && gx < w - 16 && gy > 16 && gy < h - 16) {
+          const distM = Math.round(gPos.distanceTo(fpv.pos));
+          ctx.strokeStyle = 'rgba(52,211,153,0.92)';
+          ctx.fillStyle = 'rgba(52,211,153,0.92)';
+          ctx.lineWidth = 1.4;
+          ctx.strokeRect(gx - 12, gy - 8, 24, 16);
+          ctx.fillText(`SPECTRE 1-1 • ${distM}m`, gx, gy - 12);
+        }
+      }
+    }
+
+    ctx.restore();
+  }
+
+  /* -------------------------------------------------------------------
      DESTRUCTIBLE BUILDINGS -> TUMBLING 3D GIBS, RUBBLE & NAV UNBLOCKING
      ------------------------------------------------------------------- */
   _distanceToBuilding(x, z, b) {
@@ -6660,7 +7775,7 @@ export class AC130Simulator {
   }
 
   _triggerExplosion(pos, wpn) {
-    this.audio.playImpact(wpn.id);
+    this.audio.playImpact(wpn.impactSoundId !== undefined ? wpn.impactSoundId : wpn.id);
     this.shakeAmp = Math.max(this.shakeAmp, wpn.shake);
     this.agcFlash = Math.max(this.agcFlash, wpn.agc);
 
@@ -6776,15 +7891,16 @@ export class AC130Simulator {
       }
     }
 
+    const craterY = wpn.isAirburst ? this._getGroundHeight(pos.x, pos.z) : pos.y;
     const craterMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.92,
+      opacity: wpn.isAirburst ? 0.55 : 0.92,
       depthWrite: false
     });
     const crater = new THREE.Mesh(this.assets.geo.crater, craterMat);
-    crater.position.set(pos.x, pos.y + 0.12, pos.z);
-    crater.scale.setScalar(wpn.isNuke ? 34 : wpn.radius * 0.42);
+    crater.position.set(pos.x, craterY + 0.12, pos.z);
+    crater.scale.setScalar(wpn.isNuke ? 34 : wpn.radius * (wpn.isAirburst ? 0.52 : 0.42));
     this.fxGroup.add(crater);
     this.craters.push({ mesh: crater, age: 0, maxAge: wpn.isNuke ? 36 : (wpn.id === 0 ? 20 : 11) });
     if (this.craters.length > 36) {
@@ -6821,7 +7937,9 @@ export class AC130Simulator {
         continue;
       }
       if (d < wpn.radius) {
-        const falloff = 1 - (d / wpn.radius) * 0.72;
+        const airH = wpn.isAirburst ? Math.max(0, pos.y - e.pos.y) : 0;
+        const heightMult = wpn.isAirburst ? THREE.MathUtils.clamp(1.08 - airH / 34, 0.35, 1.08) : 1.0;
+        const falloff = (1 - (d / wpn.radius) * 0.72) * heightMult;
         const dmg = wpn.damage * falloff;
         e.hp -= dmg;
         if (e.hp <= 0) {
@@ -6851,7 +7969,7 @@ export class AC130Simulator {
       }
       if (d < wpn.radius + 3.2) {
         const falloff = 1 - (d / (wpn.radius + 3.2)) * 0.65;
-        v.hp -= wpn.damage * falloff;
+        v.hp -= wpn.damage * falloff * (wpn.vehDamageMult || 1.0);
         if (v.hp <= 0) {
           this._destroyVehicle(v, pos, wpn);
           vehKillsThisShot++;
@@ -6881,7 +7999,7 @@ export class AC130Simulator {
         if (f.hp <= 0) {
           this._killSoldier(f, pos, dmg);
           this._updateSquadHUD();
-          this._endMission(false, `Blue-on-blue incident! ${f.callsign} was neutralized by friendly gunship fire.`);
+          this._endMission(false, `Blue-on-blue incident! ${f.callsign} was neutralized by ${wpn.isDrone ? 'friendly drone strike' : 'friendly gunship fire'}.`);
           return;
         }
       }
@@ -6889,7 +8007,9 @@ export class AC130Simulator {
 
     // Structural blast damage against buildings, compound walls & parked props
     let buildingsDestroyedThisShot = 0;
-    const structMult = wpn.isNuke ? 2.6 : (wpn.id === 0 ? 1.18 : (wpn.id === 1 ? 0.85 : 0.25));
+    const structMult = wpn.structMult !== undefined
+      ? wpn.structMult
+      : (wpn.isNuke ? 2.6 : (wpn.id === 0 ? 1.18 : (wpn.id === 1 ? 0.85 : 0.25)));
     for (let i = 0; i < this.buildings.length; i++) {
       const b = this.buildings[i];
       if (b.destroyed) continue;
@@ -7177,59 +8297,86 @@ export class AC130Simulator {
     const overdrive = this.arcade.hasNoCooldown();
     const infAmmo = this.arcade.hasInfiniteAmmo();
 
-    for (let i = 0; i < WEAPONS.length; i++) {
-      const w = WEAPONS[i];
-      const metaEl = document.getElementById(`wpn-meta-${i}`);
-      const barEl = document.getElementById(`wpn-bar-${i}`);
-      const cd = this.weaponCooldowns[i];
+    if (this.fpvMode) {
+      for (let i = 0; i < FPV_DRONES.length; i++) {
+        const dSpec = FPV_DRONES[i];
+        const metaEl = document.getElementById(`fpv-meta-${i}`);
+        const barEl = document.getElementById(`fpv-bar-${i}`);
+        const cd = this.fpvCooldowns[i] || 0;
+        if (metaEl) {
+          if (this.fpvActive && this.fpvActive.spec.id === i) {
+            metaEl.textContent = 'IN FLIGHT';
+          } else if (cd > 0.08) {
+            metaEl.textContent = `PREP ${cd.toFixed(1)}s`;
+          } else {
+            metaEl.textContent = dSpec.isBomber
+              ? `${dSpec.ammo}x MORTARS • READY`
+              : (dSpec.isAirburst ? 'ANTI-INFANTRY • READY' : 'ANTI-ARMOR • READY');
+          }
+        }
+        if (barEl) {
+          const pct = cd > 0 ? Math.max(0, 1 - cd / Math.max(0.1, dSpec.cooldown)) * 100 : 100;
+          barEl.style.width = `${Math.round(pct)}%`;
+        }
+      }
+      if (this.fpvActive) {
+        this._updateFpvOsdDOM();
+      }
+    } else {
+      for (let i = 0; i < WEAPONS.length; i++) {
+        const w = WEAPONS[i];
+        const metaEl = document.getElementById(`wpn-meta-${i}`);
+        const barEl = document.getElementById(`wpn-bar-${i}`);
+        const cd = this.weaponCooldowns[i];
 
-      if (i === 2) {
-        // 25mm Gatling: barrel heat gauge
-        if (metaEl) {
-          if (overdrive || infAmmo) metaEl.textContent = 'OVERDRIVE • COOL';
-          else if (this.gatlingOverheated) metaEl.textContent = `OVERHEAT ${Math.round(this.gatlingHeat * 100)}%`;
-          else if (this.gatlingHeat > 0.08) metaEl.textContent = `HEAT ${Math.round(this.gatlingHeat * 100)}%`;
-          else metaEl.textContent = 'READY • COOL';
-        }
-        if (barEl) {
-          const heatPct = (overdrive || infAmmo) ? 100 : Math.round((1 - this.gatlingHeat) * 100);
-          barEl.style.width = `${heatPct}%`;
-          barEl.style.background = this.gatlingOverheated ? '#ff6b6b' : (this.gatlingHeat > 0.7 ? '#ffd166' : '#6ee7b7');
-        }
-      } else if (i === 3) {
-        // Slot 4: AGM-176 Missile Swarm
-        const maxCd = overdrive ? w.overdriveCooldown : (infAmmo ? (w.infAmmoCooldown || 0.65) : w.cooldown);
-        const stockStr = infAmmo ? '∞ AMMO' : `${this.arcade.swarms} / ${this.arcade.maxSwarms}`;
-        if (metaEl) {
-          metaEl.textContent = cd > 0.08 ? `${stockStr} • ${cd.toFixed(1)}s` : (this.arcade.hasSwarm() ? `${stockStr} • ARMED` : stockStr);
-        }
-        if (barEl) {
-          const pct = !this.arcade.hasSwarm() ? 0 : (cd > 0 ? Math.max(0, 1 - cd / maxCd) * 100 : 100);
-          barEl.style.width = `${Math.round(pct)}%`;
-        }
-      } else if (i === 4) {
-        // Slot 5: B61 Tactical Nuke
-        const maxCd = overdrive ? w.overdriveCooldown : (infAmmo ? (w.infAmmoCooldown || 1.15) : w.cooldown);
-        const stockStr = infAmmo ? '∞ AMMO' : `${this.arcade.nukes} / ${this.arcade.maxNukes}`;
-        if (metaEl) {
-          metaEl.textContent = cd > 0.08 ? `${stockStr} • ${cd.toFixed(1)}s` : (this.arcade.hasNuke() ? `${stockStr} • ARMED` : stockStr);
-        }
-        if (barEl) {
-          const pct = !this.arcade.hasNuke() ? 0 : (cd > 0 ? Math.max(0, 1 - cd / maxCd) * 100 : 100);
-          barEl.style.width = `${Math.round(pct)}%`;
-        }
-      } else {
-        // 105mm / 40mm
-        const maxCd = overdrive ? w.overdriveCooldown : w.cooldown;
-        if (metaEl) {
-          if (cd > 0.12 && !overdrive) metaEl.textContent = `RELOAD ${cd.toFixed(1)}s`;
-          else if (overdrive) metaEl.textContent = 'RAPID READY';
-          else metaEl.textContent = 'READY';
-        }
-        if (barEl) {
-          const pct = cd > 0 ? Math.max(0, 1 - cd / maxCd) * 100 : 100;
-          barEl.style.width = `${Math.round(pct)}%`;
-          barEl.style.background = cd > 0.12 && !overdrive ? '#ffd166' : '#6ee7b7';
+        if (i === 2) {
+          // 25mm Gatling: barrel heat gauge
+          if (metaEl) {
+            if (overdrive || infAmmo) metaEl.textContent = 'OVERDRIVE • COOL';
+            else if (this.gatlingOverheated) metaEl.textContent = `OVERHEAT ${Math.round(this.gatlingHeat * 100)}%`;
+            else if (this.gatlingHeat > 0.08) metaEl.textContent = `HEAT ${Math.round(this.gatlingHeat * 100)}%`;
+            else metaEl.textContent = 'READY • COOL';
+          }
+          if (barEl) {
+            const heatPct = (overdrive || infAmmo) ? 100 : Math.round((1 - this.gatlingHeat) * 100);
+            barEl.style.width = `${heatPct}%`;
+            barEl.style.background = this.gatlingOverheated ? '#ff6b6b' : (this.gatlingHeat > 0.7 ? '#ffd166' : '#6ee7b7');
+          }
+        } else if (i === 3) {
+          // Slot 4: AGM-176 Missile Swarm
+          const maxCd = overdrive ? w.overdriveCooldown : (infAmmo ? (w.infAmmoCooldown || 0.65) : w.cooldown);
+          const stockStr = infAmmo ? '∞ AMMO' : `${this.arcade.swarms} / ${this.arcade.maxSwarms}`;
+          if (metaEl) {
+            metaEl.textContent = cd > 0.08 ? `${stockStr} • ${cd.toFixed(1)}s` : (this.arcade.hasSwarm() ? `${stockStr} • ARMED` : stockStr);
+          }
+          if (barEl) {
+            const pct = !this.arcade.hasSwarm() ? 0 : (cd > 0 ? Math.max(0, 1 - cd / maxCd) * 100 : 100);
+            barEl.style.width = `${Math.round(pct)}%`;
+          }
+        } else if (i === 4) {
+          // Slot 5: B61 Tactical Nuke
+          const maxCd = overdrive ? w.overdriveCooldown : (infAmmo ? (w.infAmmoCooldown || 1.15) : w.cooldown);
+          const stockStr = infAmmo ? '∞ AMMO' : `${this.arcade.nukes} / ${this.arcade.maxNukes}`;
+          if (metaEl) {
+            metaEl.textContent = cd > 0.08 ? `${stockStr} • ${cd.toFixed(1)}s` : (this.arcade.hasNuke() ? `${stockStr} • ARMED` : stockStr);
+          }
+          if (barEl) {
+            const pct = !this.arcade.hasNuke() ? 0 : (cd > 0 ? Math.max(0, 1 - cd / maxCd) * 100 : 100);
+            barEl.style.width = `${Math.round(pct)}%`;
+          }
+        } else {
+          // 105mm / 40mm
+          const maxCd = overdrive ? w.overdriveCooldown : w.cooldown;
+          if (metaEl) {
+            if (cd > 0.12 && !overdrive) metaEl.textContent = `RELOAD ${cd.toFixed(1)}s`;
+            else if (overdrive) metaEl.textContent = 'RAPID READY';
+            else metaEl.textContent = 'READY';
+          }
+          if (barEl) {
+            const pct = cd > 0 ? Math.max(0, 1 - cd / maxCd) * 100 : 100;
+            barEl.style.width = `${Math.round(pct)}%`;
+            barEl.style.background = cd > 0.12 && !overdrive ? '#ffd166' : '#6ee7b7';
+          }
         }
       }
     }
@@ -7245,8 +8392,13 @@ export class AC130Simulator {
     const h = c.height;
     ctx.clearRect(0, 0, w, h);
 
-    const dir = this.aimTarget.clone().sub(this.camera.position);
-    const hdgRad = Math.atan2(dir.x, -dir.z);
+    let hdgRad = 0;
+    if (this.fpvActive) {
+      hdgRad = -this.fpvActive.yaw;
+    } else {
+      const dir = this.aimTarget.clone().sub(this.camera.position);
+      hdgRad = Math.atan2(dir.x, -dir.z);
+    }
     const hdgDeg = ((hdgRad * 180) / Math.PI + 360) % 360;
 
     const fg = this.isBlackHot ? 'rgba(18,24,20,0.9)' : 'rgba(235,248,238,0.92)';
@@ -7297,6 +8449,16 @@ export class AC130Simulator {
     const cy = h * 0.5;
     const fg = this.isBlackHot ? 'rgba(16,22,18,0.88)' : 'rgba(238,252,242,0.9)';
     const dim = this.isBlackHot ? 'rgba(16,22,18,0.38)' : 'rgba(238,252,242,0.36)';
+
+    if (this.fpvMode) {
+      if (this.fpvSignalLostTimer > 0) return;
+      if (this.fpvActive) {
+        this._drawFpvFlightReticle(ctx, w, h, cx, cy);
+        return;
+      }
+      this._drawFpvOverwatchReticle(ctx, w, h, cx, cy, fg, dim);
+      return;
+    }
 
     ctx.strokeStyle = fg;
     ctx.fillStyle = fg;
@@ -7830,6 +8992,8 @@ export class AC130Simulator {
 
   _openMainMenu() {
     this._cleanupCutscene();
+    this._cleanupFpvFlight(false);
+    this.fpvMode = false;
     this.victoryLeaderboardOpen = false;
     this.isFiring = false;
     this.sandboxMode = false;
@@ -7845,6 +9009,7 @@ export class AC130Simulator {
     document.getElementById('danger-banner')?.classList.add('hidden-ui');
     document.getElementById('sandbox-panel')?.classList.add('hidden-ui');
     document.getElementById('modal-main-menu')?.classList.remove('hidden-ui');
+    this._syncFpvModeUI();
     this._syncMainMenuAuthUI();
   }
 
@@ -7870,10 +9035,12 @@ export class AC130Simulator {
       stepEl.textContent = mode === 'SANDBOX' ? 'SANDBOX // SELECT OPERATION' : 'NEW GAME // STEP 2 OF 2';
     }
     if (badgeEl) {
-      badgeEl.textContent = mode === 'SANDBOX' ? 'SANDBOX (ENDLESS + ∞)' : mode;
+      badgeEl.textContent = mode === 'SANDBOX'
+        ? 'SANDBOX (ENDLESS + ∞)'
+        : (mode === 'FPV_DRONE' ? 'FPV DRONE COMMAND' : mode);
       badgeEl.className = mode === 'ARCADE'
         ? 'px-2.5 py-1 rounded text-[11px] font-bold tracking-widest bg-amber-500/20 border border-amber-400/50 text-amber-200'
-        : (mode === 'SANDBOX'
+        : ((mode === 'SANDBOX' || mode === 'FPV_DRONE')
           ? 'px-2.5 py-1 rounded text-[11px] font-bold tracking-widest bg-cyan-500/20 border border-cyan-400/50 text-cyan-200'
           : 'px-2.5 py-1 rounded text-[11px] font-bold tracking-widest bg-emerald-500/20 border border-emerald-400/40 text-emerald-200');
     }
@@ -7997,6 +9164,7 @@ export class AC130Simulator {
 
       if (mode === 'SANDBOX') {
         this.sandboxMode = true;
+        this.fpvMode = false;
         this.endlessMode = true;
         this.arcade.setSandboxMode(true);
         // Remove Alpha extraction progression pressure in Sandbox so player has open endless free-fire
@@ -8011,12 +9179,14 @@ export class AC130Simulator {
         if (bar) bar.style.width = '100%';
       } else {
         this.sandboxMode = false;
+        this.fpvMode = (mode === 'FPV_DRONE');
         this.endlessMode = false;
         this.arcade.setSandboxMode(false);
         this.arcade.setEnabled(mode === 'ARCADE');
       }
 
       document.getElementById('sandbox-panel')?.classList.toggle('hidden-ui', !this.sandboxMode);
+      this._syncFpvModeUI();
       this._updateMissionHUD();
       this._updateSquadHUD();
       this._syncSandboxButtons();
@@ -8112,8 +9282,10 @@ export class AC130Simulator {
     const csHud = document.getElementById('cutscene-hud');
     const csTitle = document.getElementById('cutscene-title');
     const csSub = document.getElementById('cutscene-sub');
-    if (csTitle) csTitle.textContent = `SPECTRE 1-1 // ${activeMap.name}`;
-    if (csSub) csSub.textContent = 'DESCENDING THROUGH CLOUD DECK TO OPERATIONAL ORBIT...';
+    if (csTitle) csTitle.textContent = `${this.fpvMode ? 'FPV OVERWATCH 1-1' : 'SPECTRE 1-1'} // ${activeMap.name}`;
+    if (csSub) csSub.textContent = this.fpvMode
+      ? 'ESTABLISHING RECON ORBIT & FPV VIDEO UPLINK...'
+      : 'DESCENDING THROUGH CLOUD DECK TO OPERATIONAL ORBIT...';
     if (csHud) csHud.classList.remove('hidden-ui');
 
     if (typeof this.audio.playCutsceneDescend === 'function') {
@@ -8270,6 +9442,8 @@ export class AC130Simulator {
     if (this.state !== 'PLAYING') return;
     this.state = 'PAUSED';
     this.isFiring = false;
+    this.fpvActionLatch = false;
+    this.audio.stopFpvMotor();
     this._exitPointerLock();
     this._clearReticle();
     document.getElementById('btn-pause-end-endless')?.classList.toggle(
@@ -8287,6 +9461,9 @@ export class AC130Simulator {
     this.lastMouseX = null;
     this.lastMouseY = null;
     document.getElementById('modal-pause')?.classList.add('hidden-ui');
+    if (this.fpvActive) {
+      this.audio.startFpvMotor(this.fpvActive.spec.isBomber);
+    }
     this._requestPointerLock();
   }
 
@@ -8344,7 +9521,7 @@ export class AC130Simulator {
   }
 
   _buildRunSnapshot(victory = this.lastEndedVictory, runType = null) {
-    const mode = this.arcade.enabled ? 'ARCADE' : 'REALISTIC';
+    const mode = this.fpvMode ? 'FPV_DRONE' : (this.arcade.enabled ? 'ARCADE' : 'REALISTIC');
     const effectiveRunType = runType || (this.endlessMode ? 'ENDLESS' : 'REGULATION');
     const timeSec = Math.max(1, Math.round(this.playTimeSec || 0));
     const baseScore = this.arcade.enabled
@@ -8383,6 +9560,7 @@ export class AC130Simulator {
     this.state = 'ENDED';
     this.lastEndedVictory = !!victory;
     this.isFiring = false;
+    this._cleanupFpvFlight(false);
     this._exitPointerLock();
     this._clearReticle();
 
@@ -8558,7 +9736,7 @@ export class AC130Simulator {
     this.audio.playRelayClick();
     if (initialTab) this.lbTab = initialTab;
     this.lbBoard = initialBoard || (this.endlessMode ? 'ENDLESS' : 'REGULATION');
-    this.lbModeFilter = this.arcade.enabled ? 'ARCADE' : 'ALL';
+    this.lbModeFilter = this.fpvMode ? 'FPV_DRONE' : (this.arcade.enabled ? 'ARCADE' : 'ALL');
 
     if (this.state === 'PLAYING') {
       this.prevStateBeforeLeaderboard = 'PLAYING';
@@ -9044,20 +10222,34 @@ export class AC130Simulator {
         e.preventDefault();
         this._togglePolarity();
       } else if (e.code === 'Digit1' && this.state === 'PLAYING') {
-        this._selectWeapon(0, true);
+        if (this.fpvMode) this._selectFpvDrone(0);
+        else this._selectWeapon(0, true);
       } else if (e.code === 'Digit2' && this.state === 'PLAYING') {
-        this._selectWeapon(1, true);
+        if (this.fpvMode) this._selectFpvDrone(1);
+        else this._selectWeapon(1, true);
       } else if (e.code === 'Digit3' && this.state === 'PLAYING') {
-        this._selectWeapon(2, true);
-      } else if (e.code === 'Digit4' && this.state === 'PLAYING') {
+        if (this.fpvMode) this._selectFpvDrone(2);
+        else this._selectWeapon(2, true);
+      } else if (e.code === 'Digit4' && this.state === 'PLAYING' && !this.fpvMode) {
         this._selectWeapon(3, true);
-      } else if (e.code === 'Digit5' && this.state === 'PLAYING') {
+      } else if (e.code === 'Digit5' && this.state === 'PLAYING' && !this.fpvMode) {
         this._selectWeapon(4, true);
       } else if (e.code === 'KeyF' && this.state === 'PLAYING') {
-        this._cycleWeapon(1);
-      } else if (e.code === 'KeyE' && this.state === 'PLAYING') {
+        if (this.fpvMode) this._selectFpvDrone(this.fpvDroneIdx + 1);
+        else this._cycleWeapon(1);
+      } else if (e.code === 'KeyC' && this.state === 'PLAYING' && this.fpvMode && this.fpvActive) {
+        this.fpvThermalCam = !this.fpvThermalCam;
+        this.calibFlicker = 0.85;
+        this.audio.playRelayClick();
+        this._updateFpvOsdDOM();
+      } else if (e.code === 'KeyQ' && this.state === 'PLAYING' && this.fpvMode && this.fpvActive) {
+        this._recallActiveFpv('MANUAL RECALL — RETURNING TO OVERWATCH');
+      } else if (e.code === 'KeyZ' && this.state === 'PLAYING' && this.fpvMode && !this.fpvActive && !this.sandboxMode) {
+        this.fpvReconZoom = !this.fpvReconZoom;
+        this.audio.playRelayClick();
+      } else if (e.code === 'KeyE' && this.state === 'PLAYING' && !this.fpvActive) {
         this._setSquadWaypoint(this.aimTarget.x, this.aimTarget.z);
-      } else if (e.code === 'KeyR' && this.state === 'PLAYING') {
+      } else if (e.code === 'KeyR' && this.state === 'PLAYING' && !this.fpvActive) {
         this._clearSquadWaypoint(false);
       } else if (this.sandboxMode && (this.state === 'PLAYING' || this.state === 'PAUSED') && e.code === 'KeyZ') {
         this._toggleSandboxPowerup('infiniteAmmo');
@@ -9102,7 +10294,10 @@ export class AC130Simulator {
 
     window.addEventListener('keyup', (e) => {
       this.keys[e.code] = false;
-      if (e.code === 'Space') this.isFiring = false;
+      if (e.code === 'Space') {
+        this.isFiring = false;
+        this.fpvActionLatch = false;
+      }
     });
 
     this.viewport.addEventListener('contextmenu', (e) => {
@@ -9136,20 +10331,34 @@ export class AC130Simulator {
     });
 
     window.addEventListener('mouseup', (e) => {
-      if (e.button === 0) this.isFiring = false;
+      if (e.button === 0) {
+        this.isFiring = false;
+        this.fpvActionLatch = false;
+      }
       this.isDragging = false;
     });
 
     window.addEventListener('mousemove', (e) => {
       if (this.state === 'PLAYING') {
+        let mdx = 0;
+        let mdy = 0;
         if (this.pointerLocked) {
-          this._slewByPixels(e.movementX, e.movementY);
+          mdx = e.movementX;
+          mdy = e.movementY;
         } else if (this.pointerLockUnsupported || this.lastMouseX !== null) {
           if (this.lastMouseX !== null) {
-            this._slewByPixels(e.clientX - this.lastMouseX, e.clientY - this.lastMouseY);
+            mdx = e.clientX - this.lastMouseX;
+            mdy = e.clientY - this.lastMouseY;
           }
           this.lastMouseX = e.clientX;
           this.lastMouseY = e.clientY;
+        }
+        if (mdx !== 0 || mdy !== 0) {
+          if (this.fpvActive) {
+            this._steerFpvByPixels(mdx, mdy);
+          } else if (this.fpvSignalLostTimer <= 0) {
+            this._slewByPixels(mdx, mdy);
+          }
         }
       } else if (this.state === 'INSPECTOR' && this.isDragging) {
         const dx = e.clientX - (this.lastMouseX ?? e.clientX);
@@ -9164,10 +10373,14 @@ export class AC130Simulator {
     this.viewport.addEventListener('wheel', (e) => {
       if (this.state === 'PLAYING') {
         e.preventDefault();
-        this._cycleWeapon(e.deltaY > 0 ? 1 : -1);
+        if (this.fpvMode) {
+          if (!this.fpvActive) this._selectFpvDrone(this.fpvDroneIdx + (e.deltaY > 0 ? 1 : -1));
+        } else {
+          this._cycleWeapon(e.deltaY > 0 ? 1 : -1);
+        }
       } else if (this.state === 'INSPECTOR') {
         e.preventDefault();
-        this.inspDist = THREE.MathUtils.clamp(this.inspDist + e.deltaY * 0.012, 2.8, 38);
+        this.inspDist = THREE.MathUtils.clamp(this.inspDist + e.deltaY * 0.012, 2.8, 62);
       }
     }, { passive: false });
 
@@ -9193,7 +10406,11 @@ export class AC130Simulator {
           this.lastMouseX = t.clientX;
           this.lastMouseY = t.clientY;
           if (this.state === 'PLAYING') {
-            this._slewByPixels(dx * 1.4, dy * 1.4);
+            if (this.fpvActive) {
+              this._steerFpvByPixels(dx * 1.4, dy * 1.4);
+            } else if (this.fpvSignalLostTimer <= 0) {
+              this._slewByPixels(dx * 1.4, dy * 1.4);
+            }
           } else if (this.state === 'INSPECTOR') {
             this.inspYaw -= dx * 0.01;
             this.inspPitch = THREE.MathUtils.clamp(this.inspPitch + dy * 0.008, 0.08, 1.35);
@@ -9210,7 +10427,7 @@ export class AC130Simulator {
 
     const touchFire = document.getElementById('touch-fire');
     touchFire?.addEventListener('touchstart', (e) => { e.preventDefault(); this.audio.init(); this.isFiring = true; });
-    touchFire?.addEventListener('touchend', (e) => { e.preventDefault(); this.isFiring = false; });
+    touchFire?.addEventListener('touchend', (e) => { e.preventDefault(); this.isFiring = false; this.fpvActionLatch = false; });
 
     // 1. Main Menu Controls
     document.getElementById('btn-menu-new-game')?.addEventListener('click', () => this._openModeSelect());
@@ -9232,6 +10449,7 @@ export class AC130Simulator {
     // 2. Mode Select Controls
     document.getElementById('btn-mode-realistic')?.addEventListener('click', () => this._openLevelSelect('REALISTIC'));
     document.getElementById('btn-mode-arcade')?.addEventListener('click', () => this._openLevelSelect('ARCADE'));
+    document.getElementById('btn-mode-fpv')?.addEventListener('click', () => this._openLevelSelect('FPV_DRONE'));
     document.getElementById('btn-mode-back')?.addEventListener('click', () => this._openMainMenu());
 
     // 3. Level Select Controls
@@ -9402,10 +10620,14 @@ export class AC130Simulator {
       this._renderLeaderboardModal();
     });
 
-    // 11. Helldivers-Style Weapon Rail Click Handlers
+    // 11. Helldivers-Style Weapon Rail & FPV Drone Rail Click Handlers
     for (let i = 0; i < 5; i++) {
       const btn = document.getElementById(`btn-wpn-${i}`);
       if (btn) btn.addEventListener('click', () => this._selectWeapon(i, true));
+    }
+    for (let i = 0; i < FPV_DRONES.length; i++) {
+      const fBtn = document.getElementById(`btn-fpv-${i}`);
+      if (fBtn) fBtn.addEventListener('click', () => this._selectFpvDrone(i));
     }
 
     // 12. Inspector Unit Selector
@@ -9514,13 +10736,15 @@ export class AC130Simulator {
     }
 
     if (this.state === 'PLAYING') {
-      const slewKey = 560 * dt;
-      let kx = 0, ky = 0;
-      if (this.keys['KeyA'] || this.keys['ArrowLeft']) kx -= slewKey;
-      if (this.keys['KeyD'] || this.keys['ArrowRight']) kx += slewKey;
-      if (this.keys['KeyW'] || this.keys['ArrowUp']) ky -= slewKey;
-      if (this.keys['KeyS'] || this.keys['ArrowDown']) ky += slewKey;
-      if (kx !== 0 || ky !== 0) this._slewByPixels(kx, ky);
+      if (!this.fpvActive && this.fpvSignalLostTimer <= 0) {
+        const slewKey = 560 * dt;
+        let kx = 0, ky = 0;
+        if (this.keys['KeyA'] || this.keys['ArrowLeft']) kx -= slewKey;
+        if (this.keys['KeyD'] || this.keys['ArrowRight']) kx += slewKey;
+        if (this.keys['KeyW'] || this.keys['ArrowUp']) ky -= slewKey;
+        if (this.keys['KeyS'] || this.keys['ArrowDown']) ky += slewKey;
+        if (kx !== 0 || ky !== 0) this._slewByPixels(kx, ky);
+      }
 
       this.orbitAngle += this.orbitSpeed * dt;
       this._updateCombat(dt);
@@ -9535,22 +10759,79 @@ export class AC130Simulator {
       this.orbitAngle += this.orbitSpeed * 0.35 * dt;
     }
 
-    const targetFov = WEAPONS[this.weaponIdx].fov;
-    if (Math.abs(this.currentFov - targetFov) > 0.05) {
-      this.currentFov = THREE.MathUtils.lerp(this.currentFov, targetFov, dt * 10);
-      this.camera.fov = this.currentFov;
-      this.camera.updateProjectionMatrix();
+    // Live operational orbit coordinates for AC-130H / Overwatch camera
+    const orbX = this.orbitCenter.x + Math.cos(this.orbitAngle) * this.orbitRadius;
+    const orbZ = this.orbitCenter.z + Math.sin(this.orbitAngle) * this.orbitRadius;
+    const orbBaseY = getTerrainHeight(this.orbitCenter.x, this.orbitCenter.z) + this.orbitAltitude;
+    const orbY = Math.max(orbBaseY, getTerrainHeight(orbX, orbZ) + 55);
+
+    // Drive FPV Analog Goggles / Thermal / Signal-Lost shader uniforms & camera placement
+    if (this.state === 'PLAYING' && this.fpvMode && (this.fpvActive || this.fpvSignalLostTimer > 0)) {
+      // Keep AC-130H Spectre visibly circling overhead along its live clockwise orbit while piloting FPV!
+      if (this.orbitGunship) {
+        const gs = this.orbitGunship;
+        gs.root.visible = true;
+        gs.root.position.set(orbX, orbY, orbZ);
+        const tanX = -Math.sin(this.orbitAngle);
+        const tanZ = Math.cos(this.orbitAngle);
+        gs.root.lookAt(orbX + tanX * 40, orbY, orbZ + tanZ * 40);
+        gs.root.rotateZ(0.34); // Starboard right-bank into clockwise pylon turn
+        for (let i = 0; i < gs.props.length; i++) {
+          gs.props[i].rotation.z += dt * 36;
+        }
+        const strobeOn = (this.elapsed % 0.85) < 0.11;
+        for (let i = 0; i < gs.strobes.length; i++) {
+          gs.strobes[i].material.opacity = strobeOn ? 0.95 : 0.15;
+        }
+      }
+
+      if (this.fpvActive) {
+        const fpv = this.fpvActive;
+        const targetFov = fpv.boosting ? Math.min(108, fpv.spec.fov + 7) : fpv.spec.fov;
+        if (Math.abs(this.currentFov - targetFov) > 0.05) {
+          this.currentFov = THREE.MathUtils.lerp(this.currentFov, targetFov, dt * 8);
+          this.camera.fov = this.currentFov;
+          this.camera.updateProjectionMatrix();
+        }
+        const jitter = (fpv.boosting ? 0.06 : 0.015) + this.shakeAmp * 0.35;
+        this.camera.position.set(
+          fpv.pos.x + (Math.random() - 0.5) * jitter,
+          fpv.pos.y + (Math.random() - 0.5) * jitter,
+          fpv.pos.z + (Math.random() - 0.5) * jitter
+        );
+        this.camera.rotation.order = 'YXZ';
+        this.camera.rotation.set(fpv.pitch, fpv.yaw, fpv.roll);
+
+        const staticLevel = THREE.MathUtils.clamp((100 - fpv.rssi) / 115, 0.03, 0.62);
+        this.flirMaterial.uniforms.uFpvAnalog.value = this.fpvThermalCam ? 0.0 : 1.0;
+        this.flirMaterial.uniforms.uFpvStatic.value = staticLevel;
+        this.flirMaterial.uniforms.uFpvSignalLost.value = 0.0;
+      } else {
+        // Brief analog snow burst on impact / disconnect before returning to Overwatch
+        this.flirMaterial.uniforms.uFpvAnalog.value = this.fpvThermalCam ? 0.0 : 1.0;
+        this.flirMaterial.uniforms.uFpvStatic.value = 0.95;
+        this.flirMaterial.uniforms.uFpvSignalLost.value = 1.0;
+      }
+    } else {
+      if (this.orbitGunship) this.orbitGunship.root.visible = false;
+      this.flirMaterial.uniforms.uFpvAnalog.value = 0.0;
+      this.flirMaterial.uniforms.uFpvStatic.value = 0.0;
+      this.flirMaterial.uniforms.uFpvSignalLost.value = 0.0;
+
+      const targetFov = this.fpvMode
+        ? (this.fpvReconZoom ? 18 : 34)
+        : WEAPONS[this.weaponIdx].fov;
+      if (Math.abs(this.currentFov - targetFov) > 0.05) {
+        this.currentFov = THREE.MathUtils.lerp(this.currentFov, targetFov, dt * 10);
+        this.camera.fov = this.currentFov;
+        this.camera.updateProjectionMatrix();
+      }
+
+      const sx = (Math.random() - 0.5) * this.shakeAmp * 1.1;
+      const sy = (Math.random() - 0.5) * this.shakeAmp * 1.1;
+      this.camera.position.set(orbX + sx, orbY + sy, orbZ);
+      this.camera.lookAt(this.aimTarget.x + sx * 0.6, this.aimTarget.y + 1.2 + sy * 0.6, this.aimTarget.z);
     }
-
-    const camX = this.orbitCenter.x + Math.cos(this.orbitAngle) * this.orbitRadius;
-    const camZ = this.orbitCenter.z + Math.sin(this.orbitAngle) * this.orbitRadius;
-    const baseY = getTerrainHeight(this.orbitCenter.x, this.orbitCenter.z) + this.orbitAltitude;
-    const camY = Math.max(baseY, getTerrainHeight(camX, camZ) + 55);
-
-    const sx = (Math.random() - 0.5) * this.shakeAmp * 1.1;
-    const sy = (Math.random() - 0.5) * this.shakeAmp * 1.1;
-    this.camera.position.set(camX + sx, camY + sy, camZ);
-    this.camera.lookAt(this.aimTarget.x + sx * 0.6, this.aimTarget.y + 1.2 + sy * 0.6, this.aimTarget.z);
 
     this.renderer.setRenderTarget(this.renderTarget);
     this.renderer.render(this.scene, this.camera);
@@ -9590,6 +10871,16 @@ export class AC130Simulator {
         if (item.role === 'friendly' && m.strobeSprite) {
           const on = (t % 1.08) < 0.12;
           m.strobeSprite.material.opacity = on ? 0.96 : 0;
+        }
+      } else if (item.type === 'ac130') {
+        const m = item.m;
+        for (let i = 0; i < m.props.length; i++) {
+          m.props[i].rotation.z += dt * 32;
+        }
+        if (m.flirTurret) m.flirTurret.rotation.y = Math.sin(t * 1.0) * 0.85;
+        const on = (t % 0.85) < 0.11;
+        for (let i = 0; i < m.strobes.length; i++) {
+          m.strobes[i].material.opacity = on ? 0.95 : 0.15;
         }
       } else if (item.type === 'heli') {
         const m = item.m;

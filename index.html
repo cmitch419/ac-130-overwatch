@@ -387,6 +387,15 @@
       background: rgba(251, 191, 36, 0.10);
     }
 
+    .mode-card.fpv-card:hover {
+      border-color: #67e8f9;
+      background: rgba(34, 211, 238, 0.10);
+    }
+
+    .fpv-osd-text {
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95), 0 0 8px rgba(0, 0, 0, 0.7);
+    }
+
     .level-card {
       text-align: left;
       padding: 0.9rem 1rem;
@@ -542,7 +551,7 @@
   <!-- Tactical FLIR HUD -->
   <div id="hud" class="hud-layer hidden-ui">
     <!-- Top Bar: Minimal Sensor Telemetry, Compass/Objective, Squad & Pause -->
-    <div class="fixed top-2.5 left-3 right-3 flex items-start justify-between gap-2">
+    <div id="hud-top-bar" class="fixed top-2.5 left-3 right-3 flex items-start justify-between gap-2">
       <!-- Top-Left: Sensor Telemetry -->
       <div class="hud-panel px-3 py-2 text-xs leading-tight min-w-[186px]">
         <div class="flex items-center justify-between gap-3 font-bold tracking-widest">
@@ -730,6 +739,109 @@
       </button>
     </div>
 
+    <!-- FPV Drone Mode Left-Side Loadout Rail (Shown in FPV_DRONE Overwatch) -->
+    <div id="fpv-rail" class="fixed left-3 top-1/2 -translate-y-1/2 flex flex-col gap-2 z-15 hidden-ui">
+      <!-- Drone 1: HEAT Anti-Armor Kamikaze FPV -->
+      <button id="btn-fpv-0" class="wpn-card active" data-fpv="0">
+        <span class="wpn-key">1</span>
+        <svg class="wpn-svg" viewBox="0 0 64 24" aria-hidden="true">
+          <path d="M12 7 L24 12 L12 17 M52 7 L40 12 L52 17" />
+          <ellipse cx="11" cy="6.5" rx="6" ry="2" />
+          <ellipse cx="53" cy="6.5" rx="6" ry="2" />
+          <ellipse cx="11" cy="17.5" rx="6" ry="2" />
+          <ellipse cx="53" cy="17.5" rx="6" ry="2" />
+          <rect x="23" y="9" width="18" height="6" rx="2" />
+          <path d="M41 12 H54 L49 9.5 M54 12 L49 14.5" />
+        </svg>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-bold tracking-wider truncate">HEAT STRIKE FPV</div>
+          <div id="fpv-meta-0" class="text-[10px] opacity-75 truncate">ANTI-ARMOR • READY</div>
+        </div>
+        <div class="wpn-progress-track"><div id="fpv-bar-0" class="wpn-progress-fill" style="background:#38bdf8"></div></div>
+      </button>
+
+      <!-- Drone 2: Airburst Frag Anti-Infantry FPV -->
+      <button id="btn-fpv-1" class="wpn-card" data-fpv="1">
+        <span class="wpn-key">2</span>
+        <svg class="wpn-svg" viewBox="0 0 64 24" aria-hidden="true">
+          <path d="M14 7 L25 12 L14 17 M50 7 L39 12 L50 17" />
+          <ellipse cx="13" cy="6.5" rx="5.5" ry="1.8" />
+          <ellipse cx="51" cy="6.5" rx="5.5" ry="1.8" />
+          <circle cx="32" cy="12" r="4.5" />
+          <path d="M32 3 V6 M32 18 V21 M22 12 H25 M39 12 H42" />
+        </svg>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-bold tracking-wider truncate">AIRBURST FRAG FPV</div>
+          <div id="fpv-meta-1" class="text-[10px] opacity-75 truncate">ANTI-INFANTRY • READY</div>
+        </div>
+        <div class="wpn-progress-track"><div id="fpv-bar-1" class="wpn-progress-fill" style="background:#fbbf24"></div></div>
+      </button>
+
+      <!-- Drone 3: Reusable Drop-Bomber Quad (4x Mortars) -->
+      <button id="btn-fpv-2" class="wpn-card" data-fpv="2">
+        <span class="wpn-key">3</span>
+        <svg class="wpn-svg" viewBox="0 0 64 24" aria-hidden="true">
+          <path d="M8 8 H56 M20 8 V14 H44 V8" />
+          <ellipse cx="12" cy="6" rx="7" ry="1.8" />
+          <ellipse cx="32" cy="5.5" rx="7" ry="1.8" />
+          <ellipse cx="52" cy="6" rx="7" ry="1.8" />
+          <path d="M26 14 V20 L28 22 L30 20 V14 M34 14 V20 L36 22 L38 20 V14" />
+        </svg>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-bold tracking-wider truncate">DROP-BOMBER QUAD</div>
+          <div id="fpv-meta-2" class="text-[10px] opacity-75 truncate">4x MORTARS • READY</div>
+        </div>
+        <div class="wpn-progress-track"><div id="fpv-bar-2" class="wpn-progress-fill" style="background:#34d399"></div></div>
+      </button>
+    </div>
+
+    <!-- Analog FPV Goggles OSD (Shown ONLY during active First-Person FPV Flight / Impact Snow) -->
+    <div id="fpv-osd" class="fixed inset-0 pointer-events-none hidden-ui z-18 font-mono text-white">
+      <!-- Top-Left: RF Link, RSSI & Camera Feed Mode -->
+      <div class="fixed top-4 left-4 fpv-osd-text text-xs sm:text-sm space-y-1">
+        <div class="flex items-center gap-2">
+          <span class="px-1.5 py-0.5 rounded bg-black/55 border border-cyan-300/60 text-cyan-200 font-bold tracking-widest text-[11px]" id="fpv-osd-type">HEAT STRIKE FPV</span>
+          <span class="opacity-85 text-[11px]" id="fpv-osd-chan">R4 5769MHz</span>
+        </div>
+        <div class="flex items-center gap-3 text-xs">
+          <span id="fpv-osd-rssi">RSSI 98%</span>
+          <span id="fpv-osd-cam" class="text-amber-200 font-bold">CAM: ANALOG [C]</span>
+        </div>
+      </div>
+
+      <!-- Top-Right: Battery, Airspeed, AGL & Payload -->
+      <div class="fixed top-4 right-4 fpv-osd-text text-right text-xs sm:text-sm space-y-1">
+        <div class="flex items-center justify-end gap-3">
+          <span id="fpv-osd-spd" class="font-bold">SPD 42 m/s</span>
+          <span id="fpv-osd-agl">AGL 65m</span>
+        </div>
+        <div class="flex items-center justify-end gap-3 text-xs">
+          <span id="fpv-osd-bat" class="text-emerald-300 font-bold">BAT 16.4V 98%</span>
+          <span id="fpv-osd-payload" class="px-1.5 py-0.5 rounded bg-black/55 border border-white/35 text-amber-200 font-bold">WARHEAD ARMED</span>
+        </div>
+      </div>
+
+      <!-- Bottom-Center: Compact Live Flight Controls -->
+      <div class="fixed bottom-4 inset-x-0 flex justify-center px-4">
+        <div id="fpv-osd-hints" class="px-3.5 py-1.5 rounded bg-black/60 border border-white/25 text-[11px] tracking-wider text-center fpv-osd-text">
+          <span class="font-bold text-cyan-200">MOUSE</span> Steer &nbsp;•&nbsp;
+          <span class="font-bold text-cyan-200">W/S</span> Throttle &nbsp;•&nbsp;
+          <span class="font-bold text-amber-200">SHIFT</span> Boost &nbsp;•&nbsp;
+          <span class="font-bold text-red-300" id="fpv-osd-action-hint">LMB/SPACE Detonate</span> &nbsp;•&nbsp;
+          <span class="font-bold text-emerald-200">C</span> FLIR/Analog &nbsp;•&nbsp;
+          <span class="font-bold">Q</span> Recall
+        </div>
+      </div>
+
+      <!-- Signal Lost / Impact Static Banner -->
+      <div id="fpv-signal-lost" class="fixed inset-0 flex flex-col items-center justify-center hidden-ui">
+        <div class="px-6 py-3 rounded-lg bg-black/80 border-2 border-white/80 text-center shadow-2xl">
+          <div id="fpv-lost-title" class="text-xl sm:text-3xl font-bold tracking-[0.22em] text-white">SIGNAL LOST</div>
+          <div id="fpv-lost-sub" class="text-xs sm:text-sm tracking-[0.18em] text-cyan-200 mt-1">IMPACT CONFIRMED — RECONNECTING OVERWATCH UAV...</div>
+        </div>
+      </div>
+    </div>
+
     <!-- Arcade Multikill / Streak / Trick Callout Banner (Horizontally Centered Flex Wrapper!) -->
     <div id="arcade-callout" class="fixed top-24 sm:top-28 inset-x-0 flex justify-center pointer-events-none hidden-ui z-20 px-4">
       <div id="arcade-callout-inner" class="flex flex-col items-center text-center max-w-[94vw]">
@@ -761,8 +873,8 @@
     </div>
 
     <!-- Bottom-Right: Minimal Keybind Hint -->
-    <div class="fixed bottom-3 right-3 hidden md:block">
-      <div class="hud-panel px-2.5 py-1.5 text-[10px] leading-relaxed opacity-75">
+    <div id="hud-keybinds-wrap" class="fixed bottom-3 right-3 hidden md:block">
+      <div id="hud-keybinds-box" class="hud-panel px-2.5 py-1.5 text-[10px] leading-relaxed opacity-75">
         <div><span class="font-bold">LMB / SPACE</span> Fire &nbsp;•&nbsp; <span class="font-bold">1-5 / WHEEL</span> Weapons &nbsp;•&nbsp; <span class="font-bold">TAB / RMB</span> WHOT/BHOT</div>
         <div><span class="font-bold">WASD / MOUSE</span> Slew &nbsp;•&nbsp; <span class="font-bold">E</span> Waypoint &nbsp;•&nbsp; <span class="font-bold">P</span> Pause</div>
       </div>
@@ -800,6 +912,7 @@
         <button class="hud-btn insp-unit-btn" data-unit="technical">4x4 TECHNICAL</button>
         <button class="hud-btn insp-unit-btn" data-unit="cargo">6x6 CARGO TRUCK</button>
         <button class="hud-btn insp-unit-btn" data-unit="heli">UH-60 BLACK HAWK</button>
+        <button class="hud-btn insp-unit-btn" data-unit="ac130">AC-130H SPECTRE</button>
       </div>
     </div>
   </div>
@@ -847,7 +960,7 @@
        2. MODE SELECT MODAL (NEW GAME -> REALISTIC OR ARCADE)
        ================================================================= -->
   <div id="modal-mode-select" class="modal-backdrop hidden-ui">
-    <div class="modal-card p-6 sm:p-7 max-w-2xl">
+    <div class="modal-card p-6 sm:p-7 max-w-4xl">
       <div class="flex items-center justify-between border-b border-white/15 pb-3">
         <div>
           <div class="text-xs tracking-[0.22em] text-emerald-300">NEW GAME // STEP 1 OF 2</div>
@@ -856,13 +969,13 @@
         <button id="btn-mode-back" class="tactical-btn py-1.5 px-3 text-xs">← BACK</button>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-5">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-5">
         <button id="btn-mode-realistic" class="mode-card">
           <div>
             <div class="text-[11px] tracking-[0.2em] text-emerald-300 font-bold">AUTHENTIC CAS</div>
             <div class="text-2xl font-bold tracking-wider mt-1">REALISTIC</div>
             <p class="text-xs opacity-80 font-sans leading-relaxed mt-2.5">
-              Authentic close air support with grounded explosion physics, 105mm/40mm/25mm reload and barrel-heat discipline, and strict friendly IR strobe identification.
+              Authentic AC-130H close air support with grounded explosion physics, 105mm/40mm/25mm reload &amp; barrel-heat discipline, and strict friendly IR strobe identification.
             </p>
           </div>
           <div class="mt-4 pt-3 border-t border-white/10 text-[11px] text-emerald-200 tracking-wider">
@@ -875,11 +988,24 @@
             <div class="text-[11px] tracking-[0.2em] text-amber-300 font-bold">HIGH-SCORE MAYHEM</div>
             <div class="text-2xl font-bold tracking-wider text-amber-100 mt-1">ARCADE</div>
             <p class="text-xs opacity-80 font-sans leading-relaxed mt-2.5">
-              Combo multipliers, shootable power-up crates (Deadeye, Overdrive, Infinite Ammo), ballistic corpse launches &amp; Air Combos, homing Missile Swarms [4], and B61 Tactical Nukes [5].
+              Combo multipliers, shootable power-up crates (Deadeye, Overdrive, Infinite Ammo), ballistic corpse launches &amp; Air Combos, Missile Swarms [4], and B61 Nukes [5].
             </p>
           </div>
           <div class="mt-4 pt-3 border-t border-white/10 text-[11px] text-amber-200 tracking-wider">
             SELECT ARCADE →
+          </div>
+        </button>
+
+        <button id="btn-mode-fpv" class="mode-card fpv-card">
+          <div>
+            <div class="text-[11px] tracking-[0.2em] text-cyan-300 font-bold">HYBRID OVERWATCH + FPV</div>
+            <div class="text-2xl font-bold tracking-wider text-cyan-100 mt-1">FPV DRONE</div>
+            <p class="text-xs opacity-80 font-sans leading-relaxed mt-2.5">
+              Spot hostiles from Recon Overwatch, then launch &amp; pilot live First-Person FPV drones: Anti-Armor HEAT [1], Airburst Frag [2], and 4x Drop-Bomber Quad [3] with Analog OSD &amp; FLIR toggle.
+            </p>
+          </div>
+          <div class="mt-4 pt-3 border-t border-white/10 text-[11px] text-cyan-200 tracking-wider">
+            SELECT FPV DRONE →
           </div>
         </button>
       </div>
@@ -1146,6 +1272,7 @@
             <select id="lb-filter-mode" class="px-2 py-1 rounded bg-black/60 border border-white/25 text-emerald-200 text-xs focus:outline-none focus:border-emerald-300">
               <option value="ARCADE">ARCADE</option>
               <option value="REALISTIC">REALISTIC</option>
+              <option value="FPV_DRONE">FPV DRONE</option>
               <option value="ALL">ALL MODES</option>
             </select>
           </label>
@@ -1216,6 +1343,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=0.5.5"></script>
+  <script type="module" src="./src/main.js?v=0.5.9"></script>
 </body>
 </html>

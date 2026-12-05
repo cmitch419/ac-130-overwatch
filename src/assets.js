@@ -139,87 +139,261 @@ export function createTerrainDetailTexture() {
   return tex;
 }
 
+
 export function createRoadAsphaltTexture() {
-  const w = 256;
-  const h = 512;
+  // High-resolution 512x1024 arterial / highway asphalt texture (crisp anti-aliased markings, curbs, tire tracks & drains)
+  const w = 512;
+  const h = 1024;
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const ctx = c.getContext('2d');
   const rand = _makeSeededRand(88317);
 
-  // Clear transparent outer edge so road shoulders blend naturally onto terrain
   ctx.clearRect(0, 0, w, h);
 
-  // Gravel shoulder bands + warm thermal asphalt deck
+  // Feathered outer curb/sidewalk -> gutter -> crowned warm thermal asphalt deck
   const baseGrad = ctx.createLinearGradient(0, 0, w, 0);
-  baseGrad.addColorStop(0.0, 'rgba(95,95,95,0.0)');
-  baseGrad.addColorStop(0.06, 'rgba(104,104,104,0.72)');
-  baseGrad.addColorStop(0.11, 'rgba(132,132,132,0.98)');
-  baseGrad.addColorStop(0.15, 'rgba(146,146,146,1.0)');
-  baseGrad.addColorStop(0.50, 'rgba(154,154,154,1.0)');
-  baseGrad.addColorStop(0.85, 'rgba(146,146,146,1.0)');
-  baseGrad.addColorStop(0.89, 'rgba(132,132,132,0.98)');
-  baseGrad.addColorStop(0.94, 'rgba(104,104,104,0.72)');
-  baseGrad.addColorStop(1.0, 'rgba(95,95,95,0.0)');
+  baseGrad.addColorStop(0.0, 'rgba(98,98,98,0.0)');
+  baseGrad.addColorStop(0.035, 'rgba(128,128,128,0.88)');
+  baseGrad.addColorStop(0.075, 'rgba(154,154,154,0.98)'); // concrete sidewalk / curb shoulder
+  baseGrad.addColorStop(0.105, 'rgba(84,84,84,1.0)');     // recessed gutter shadow
+  baseGrad.addColorStop(0.13, 'rgba(140,140,140,1.0)');
+  baseGrad.addColorStop(0.50, 'rgba(156,156,156,1.0)');   // warm asphalt crown
+  baseGrad.addColorStop(0.87, 'rgba(140,140,140,1.0)');
+  baseGrad.addColorStop(0.895, 'rgba(84,84,84,1.0)');     // recessed gutter shadow
+  baseGrad.addColorStop(0.925, 'rgba(154,154,154,0.98)'); // concrete sidewalk / curb shoulder
+  baseGrad.addColorStop(0.965, 'rgba(128,128,128,0.88)');
+  baseGrad.addColorStop(1.0, 'rgba(98,98,98,0.0)');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle curb shadow groove along both pavement edges
-  ctx.fillStyle = 'rgba(54,54,54,0.48)';
-  ctx.fillRect(24, 0, 5, h);
-  ctx.fillRect(w - 29, 0, 5, h);
+  // Sidewalk expansion joints along both concrete curb strips
+  ctx.fillStyle = 'rgba(66,66,66,0.52)';
+  for (let y = 0; y < h; y += 64) {
+    ctx.fillRect(18, y, 32, 2);
+    ctx.fillRect(w - 50, y, 32, 2);
+  }
 
-  // Slightly darker worn dual tire tracks in left & right lanes
-  for (const tx of [66, 98, 158, 190]) {
-    const tg = ctx.createLinearGradient(tx - 12, 0, tx + 12, 0);
-    tg.addColorStop(0, 'rgba(96,96,96,0)');
-    tg.addColorStop(0.5, 'rgba(108,108,108,0.34)');
-    tg.addColorStop(1, 'rgba(96,96,96,0)');
+  // Storm-drain gutter grates spaced cleanly along edges
+  for (let y = 110; y < h; y += 340) {
+    for (const gx of [54, w - 70]) {
+      ctx.fillStyle = 'rgba(42,42,42,0.82)';
+      ctx.fillRect(gx, y, 16, 26);
+      ctx.fillStyle = 'rgba(130,130,130,0.55)';
+      for (let bar = 3; bar < 24; bar += 5) {
+        ctx.fillRect(gx + 2, y + bar, 12, 2);
+      }
+    }
+  }
+
+  // Worn dual tire tracks in left & right travel lanes
+  for (const tx of [136, 198, 314, 376]) {
+    const tg = ctx.createLinearGradient(tx - 24, 0, tx + 24, 0);
+    tg.addColorStop(0, 'rgba(92,92,92,0)');
+    tg.addColorStop(0.5, 'rgba(104,104,104,0.36)');
+    tg.addColorStop(1, 'rgba(92,92,92,0)');
     ctx.fillStyle = tg;
-    ctx.fillRect(tx - 12, 0, 24, h);
+    ctx.fillRect(tx - 24, 0, 48, h);
   }
 
-  // Asphalt aggregate speckle
-  for (let i = 0; i < 3000; i++) {
-    const x = 18 + rand() * (w - 36);
+  // Fine mineral asphalt aggregate speckle
+  for (let i = 0; i < 9500; i++) {
+    const x = 56 + rand() * (w - 112);
     const y = rand() * h;
-    const v = rand() > 0.5 ? Math.round(162 + rand() * 34) : Math.round(108 + rand() * 28);
-    ctx.fillStyle = `rgba(${v},${v},${v},${0.22 + rand() * 0.22})`;
-    ctx.fillRect(x, y, 1.8, 1.8);
+    const v = rand() > 0.5 ? Math.round(166 + rand() * 32) : Math.round(110 + rand() * 26);
+    ctx.fillStyle = `rgba(${v},${v},${v},${0.16 + rand() * 0.18})`;
+    ctx.fillRect(x, y, 2.2, 2.2);
   }
 
-  // Realistic tar-sealed asphalt cracks & transverse joints
-  ctx.strokeStyle = 'rgba(64,64,64,0.42)';
-  ctx.lineWidth = 1.6;
-  for (let i = 0; i < 16; i++) {
-    let cx = 34 + rand() * (w - 68);
+  // Subtle transverse asphalt paving seams & tar-sealed repair cracks
+  ctx.fillStyle = 'rgba(72,72,72,0.22)';
+  for (let y = 256; y < h; y += 256) {
+    ctx.fillRect(60, y, w - 120, 2.5);
+  }
+  ctx.strokeStyle = 'rgba(62,62,62,0.42)';
+  ctx.lineWidth = 2.0;
+  for (let i = 0; i < 20; i++) {
+    let cx = 74 + rand() * (w - 148);
     let cy = rand() * h;
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     for (let s = 0; s < 5; s++) {
-      cx += (rand() - 0.5) * 28;
-      cy += (rand() - 0.5) * 24;
-      ctx.lineTo(Math.max(28, Math.min(w - 28, cx)), cy);
+      cx += (rand() - 0.5) * 44;
+      cy += (rand() - 0.5) * 40;
+      ctx.lineTo(Math.max(66, Math.min(w - 66, cx)), cy);
     }
     ctx.stroke();
   }
 
-  // Crisp solid edge markings (paint has different thermal emissivity than asphalt)
-  ctx.fillStyle = 'rgba(218,218,218,0.68)';
-  ctx.fillRect(36, 0, 4, h);
-  ctx.fillRect(w - 40, 0, 4, h);
+  // Utility manhole covers set into pavement
+  for (const [mx, my] of [[168, 320], [348, 790]]) {
+    ctx.beginPath();
+    ctx.arc(mx, my, 12, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(74,74,74,0.85)';
+    ctx.fill();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = 'rgba(182,182,182,0.65)';
+    ctx.stroke();
+  }
 
-  // Dashed highway centerline
-  ctx.fillStyle = 'rgba(232,232,232,0.82)';
-  for (let y = 16; y < h; y += 64) {
-    ctx.fillRect(w * 0.5 - 2.5, y, 5, 34);
+  // Crisp anti-aliased solid shoulder edge lines (soft outer glow prevents distance shimmering)
+  for (const ex of [78, w - 86]) {
+    ctx.fillStyle = 'rgba(224,224,224,0.28)';
+    ctx.fillRect(ex - 2, 0, 12, h);
+    ctx.fillStyle = 'rgba(234,234,234,0.82)';
+    ctx.fillRect(ex, 0, 8, h);
+  }
+
+  // Crisp anti-aliased dashed highway centerline with subtle cat's-eye reflectors
+  for (let y = 24; y < h; y += 128) {
+    ctx.fillStyle = 'rgba(238,238,238,0.28)';
+    ctx.fillRect(w * 0.5 - 7, y - 2, 14, 72);
+    ctx.fillStyle = 'rgba(245,245,245,0.88)';
+    ctx.fillRect(w * 0.5 - 4.5, y, 9, 68);
+    // Cat's-eye reflector dot between dashes
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.fillRect(w * 0.5 - 2.5, y + 96, 5, 5);
   }
 
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
+  tex.anisotropy = 16;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createMinorRoadTexture() {
+  // High-resolution 512x1024 residential street / alley texture (clean curbs, worn asphalt, subtle center seam)
+  const w = 512;
+  const h = 1024;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  const rand = _makeSeededRand(41209);
+
+  ctx.clearRect(0, 0, w, h);
+
+  const baseGrad = ctx.createLinearGradient(0, 0, w, 0);
+  baseGrad.addColorStop(0.0, 'rgba(92,92,92,0.0)');
+  baseGrad.addColorStop(0.05, 'rgba(138,138,138,0.86)');
+  baseGrad.addColorStop(0.09, 'rgba(150,150,150,0.98)');
+  baseGrad.addColorStop(0.12, 'rgba(88,88,88,1.0)');
+  baseGrad.addColorStop(0.16, 'rgba(134,134,134,1.0)');
+  baseGrad.addColorStop(0.50, 'rgba(146,146,146,1.0)');
+  baseGrad.addColorStop(0.84, 'rgba(134,134,134,1.0)');
+  baseGrad.addColorStop(0.88, 'rgba(88,88,88,1.0)');
+  baseGrad.addColorStop(0.91, 'rgba(150,150,150,0.98)');
+  baseGrad.addColorStop(0.95, 'rgba(138,138,138,0.86)');
+  baseGrad.addColorStop(1.0, 'rgba(92,92,92,0.0)');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Curb stone joints
+  ctx.fillStyle = 'rgba(68,68,68,0.46)';
+  for (let y = 0; y < h; y += 80) {
+    ctx.fillRect(24, y, 28, 2);
+    ctx.fillRect(w - 52, y, 28, 2);
+  }
+
+  // Subtle single-lane worn tire tracks
+  for (const tx of [185, 327]) {
+    const tg = ctx.createLinearGradient(tx - 30, 0, tx + 30, 0);
+    tg.addColorStop(0, 'rgba(96,96,96,0)');
+    tg.addColorStop(0.5, 'rgba(104,104,104,0.32)');
+    tg.addColorStop(1, 'rgba(96,96,96,0)');
+    ctx.fillStyle = tg;
+    ctx.fillRect(tx - 30, 0, 60, h);
+  }
+
+  // Asphalt speckle & patched utility trench
+  for (let i = 0; i < 7200; i++) {
+    const x = 62 + rand() * (w - 124);
+    const y = rand() * h;
+    const v = rand() > 0.5 ? Math.round(158 + rand() * 30) : Math.round(106 + rand() * 24);
+    ctx.fillStyle = `rgba(${v},${v},${v},${0.16 + rand() * 0.16})`;
+    ctx.fillRect(x, y, 2.4, 2.4);
+  }
+  ctx.fillStyle = 'rgba(116,116,116,0.36)';
+  ctx.fillRect(110, 410, 290, 46);
+  ctx.strokeStyle = 'rgba(68,68,68,0.42)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(110, 410, 290, 46);
+
+  // Subtle worn edge stripe & manhole cover
+  ctx.fillStyle = 'rgba(208,208,208,0.45)';
+  ctx.fillRect(82, 0, 6, h);
+  ctx.fillRect(w - 88, 0, 6, h);
+
+  ctx.beginPath();
+  ctx.arc(w * 0.5 + 22, 680, 11, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(72,72,72,0.82)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(176,176,176,0.55)';
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 16;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createIntersectionTexture() {
+  // Smooth feathered 256x256 asphalt junction pad with crosswalk accents & center manhole
+  const sz = 256;
+  const c = document.createElement('canvas');
+  c.width = sz;
+  c.height = sz;
+  const ctx = c.getContext('2d');
+  const rand = _makeSeededRand(77401);
+
+  ctx.clearRect(0, 0, sz, sz);
+  const g = ctx.createRadialGradient(sz * 0.5, sz * 0.5, sz * 0.24, sz * 0.5, sz * 0.5, sz * 0.5);
+  g.addColorStop(0.0, 'rgba(154,154,154,1.0)');
+  g.addColorStop(0.72, 'rgba(146,146,146,0.98)');
+  g.addColorStop(0.88, 'rgba(130,130,130,0.68)');
+  g.addColorStop(1.0, 'rgba(110,110,110,0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, sz, sz);
+
+  // Subtle asphalt grain
+  for (let i = 0; i < 1600; i++) {
+    const a = rand() * Math.PI * 2;
+    const r = Math.sqrt(rand()) * (sz * 0.42);
+    const x = sz * 0.5 + Math.cos(a) * r;
+    const y = sz * 0.5 + Math.sin(a) * r;
+    const v = rand() > 0.5 ? 174 : 118;
+    ctx.fillStyle = `rgba(${v},${v},${v},0.18)`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // 4-way crisp pedestrian zebra crosswalk bars near outer rim
+  ctx.fillStyle = 'rgba(232,232,232,0.74)';
+  for (let k = -2; k <= 2; k++) {
+    const off = sz * 0.5 + k * 14 - 3;
+    ctx.fillRect(off, 30, 6, 18);          // North crosswalk
+    ctx.fillRect(off, sz - 48, 6, 18);     // South crosswalk
+    ctx.fillRect(30, off, 18, 6);          // West crosswalk
+    ctx.fillRect(sz - 48, off, 18, 6);     // East crosswalk
+  }
+
+  // Center junction manhole
+  ctx.beginPath();
+  ctx.arc(sz * 0.5, sz * 0.5, 9, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(72,72,72,0.85)';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(184,184,184,0.62)';
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = 16;
   tex.needsUpdate = true;
   return tex;
 }
@@ -299,6 +473,7 @@ export function createBuildingFacadeTexture() {
   return tex;
 }
 
+
 export function createRoofTexture() {
   const sz = 256;
   const c = document.createElement('canvas');
@@ -350,6 +525,7 @@ export function createRoofTexture() {
   return tex;
 }
 
+
 export function createMasonryWallTexture() {
   const w = 256;
   const h = 128;
@@ -390,6 +566,66 @@ export function createMasonryWallTexture() {
 }
 
 
+
+function createAircraftSkinTexture() {
+  // Riveted aluminum skin panel texture for AC-130H Spectre thermal hull & wings
+  const w = 512;
+  const h = 512;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+
+  ctx.fillStyle = '#c8c8c8';
+  ctx.fillRect(0, 0, w, h);
+
+  let seed = 88421;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  // Subtle panel-to-panel thermal skin variation (internal ribs & fuel bays)
+  const cols = 8;
+  const rows = 8;
+  const pw = w / cols;
+  const ph = h / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let col = 0; col < cols; col++) {
+      const shade = Math.round(188 + (rand() - 0.5) * 28);
+      ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+      ctx.fillRect(col * pw + 1, r * ph + 1, pw - 2, ph - 2);
+
+      // Panel seam lines
+      ctx.strokeStyle = 'rgba(72,72,72,0.55)';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(col * pw + 0.5, r * ph + 0.5, pw - 1, ph - 1);
+
+      // Fine rivet lines along panel edges
+      ctx.fillStyle = 'rgba(240,240,240,0.42)';
+      for (let rx = col * pw + 6; rx < (col + 1) * pw - 4; rx += 8) {
+        ctx.fillRect(rx, r * ph + 3, 1.5, 1.5);
+        ctx.fillRect(rx, (r + 1) * ph - 4.5, 1.5, 1.5);
+      }
+      // Occasional inspection hatch / dark vent louvre
+      if (rand() < 0.22) {
+        ctx.fillStyle = 'rgba(92,92,92,0.5)';
+        ctx.fillRect(col * pw + 10, r * ph + 12, pw * 0.36, ph * 0.26);
+        ctx.strokeStyle = 'rgba(235,235,235,0.4)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(col * pw + 10, r * ph + 12, pw * 0.36, ph * 0.26);
+      }
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /* =====================================================================
    6. SHARED HIGH-FIDELITY GEOMETRY & THERMAL MATERIAL ASSET LIBRARY
    ===================================================================== */
@@ -401,9 +637,12 @@ export class ThermalAssetLib {
     this.rotorBlurTex = createRotorBlurTexture();
     this.terrainDetailTex = createTerrainDetailTexture();
     this.roadTex = createRoadAsphaltTexture();
+    this.roadMinorTex = createMinorRoadTexture();
+    this.roadInterTex = createIntersectionTexture();
     this.facadeTex = createBuildingFacadeTexture();
     this.roofTex = createRoofTexture();
     this.wallTex = createMasonryWallTexture();
+    this.aircraftSkinTex = createAircraftSkinTexture();
 
     this.geo = {
       box: new THREE.BoxGeometry(1, 1, 1),
@@ -1631,7 +1870,7 @@ export class ThermalAssetLib {
   }
 
   /* =====================================================================
-     AC-130H SPECTRE GUNSHIP (FOR CLOUD-DESCENT INSERTION CUTSCENE)
+     HIGH-FIDELITY AC-130H SPECTRE GUNSHIP (CUTSCENE, ORBIT & INSPECTOR)
      ===================================================================== */
   createAC130Model() {
     const root = new THREE.Group();
@@ -1639,85 +1878,302 @@ export class ThermalAssetLib {
     const addCyl = (p, r, h, x, y, z, mat, geo) => this._addCyl(p, r, h, x, y, z, mat, geo);
     const addSph = (p, sx, sy, sz, x, y, z, mat, geo) => this._addSphere(p, sx, sy, sz, x, y, z, mat, geo);
 
-    // Forward-facing along +Z
-    // Main Fuselage Cylinder
-    const fuselage = addCyl(root, 1.95, 16.5, 0, 0, 0.5, this.mat.hullHeli, this.geo.cyl16);
-    fuselage.rotation.x = Math.PI / 2;
+    // Panel-lined thermal aircraft skin materials
+    const matHullSkin = new THREE.MeshLambertMaterial({ color: 0x7e7e7e, map: this.aircraftSkinTex || null });
+    const matWingSkin = new THREE.MeshLambertMaterial({ color: 0x9c9c9c, map: this.aircraftSkinTex || null });
+    const matHullDark = new THREE.MeshLambertMaterial({ color: 0x565656, map: this.aircraftSkinTex || null });
+    const matDeice = this.mat.metalDark;
+    const matRadome = this.mat.hullHeliDark;
+    const matGunSteel = this.mat.metalCold;
+    const matGunHot = this.mat.engineHot;
+    const matGlass = this.mat.glass;
 
-    // Cockpit Nose Cone & Radome
-    const noseMid = addCyl(root, 1.65, 3.6, 0, -0.15, 10.2, this.mat.hullHeli, this.geo.cyl16);
-    noseMid.rotation.x = Math.PI / 2;
-    const radome = addSph(root, 2.35, 2.1, 3.2, 0, -0.35, 12.1, this.mat.hullHeliDark, this.geo.sphere12);
+    // Helper: create extruded airfoil/trapezoid wing or fin with normalized world-scale UVs
+    const makeExtrudedPanel = (pts, depth, mat, uvScale = 0.08) => {
+      const sh = new THREE.Shape();
+      sh.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) sh.lineTo(pts[i][0], pts[i][1]);
+      sh.closePath();
+      const geo = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.08, bevelSegments: 2 });
+      const uv = geo.attributes && geo.attributes.uv;
+      if (uv && uv.array) {
+        for (let i = 0; i < uv.array.length; i++) uv.array[i] *= uvScale;
+        uv.needsUpdate = true;
+      }
+      return new THREE.Mesh(geo, mat);
+    };
+
+    // -------------------------------------------------------------------
+    // 1. MULTI-SECTION SCULPTED C-130H HERCULES FUSELAGE (Forward = +Z)
+    // -------------------------------------------------------------------
+    // Main cabin fuselage barrel (slightly wider/flatter Hercules cross-section)
+    const fuselageMain = new THREE.Mesh(new THREE.CylinderGeometry(2.05, 2.05, 16.4, 20), matHullSkin);
+    fuselageMain.rotation.x = Math.PI / 2;
+    fuselageMain.scale.set(1.04, 1.0, 0.96);
+    fuselageMain.position.set(0, 0.05, 0.2);
+    root.add(fuselageMain);
+
+    // Flat lower belly keel & cargo floor chin fairing
+    addBox(root, 2.75, 0.72, 16.0, 0, -1.62, 0.2, matHullDark);
+    // Dorsal spine avionics tunnel & wingbox hump fairing
+    addBox(root, 1.85, 0.62, 11.4, 0, 1.92, 0.8, matHullSkin);
+    addBox(root, 3.8, 0.75, 5.4, 0, 1.82, 1.35, matHullSkin);
+
+    // Forward flight-deck taper & stepped nose brow
+    const fwdTaper = new THREE.Mesh(new THREE.CylinderGeometry(1.48, 2.05, 3.8, 20), matHullSkin);
+    fwdTaper.rotation.x = Math.PI / 2;
+    fwdTaper.scale.set(1.02, 1.0, 0.94);
+    fwdTaper.position.set(0, -0.14, 10.3);
+    root.add(fwdTaper);
+
+    // Nose cone taper into iconic blunt C-130 weather radome
+    const noseCone = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.48, 2.1, 18), matHullSkin);
+    noseCone.rotation.x = Math.PI / 2;
+    noseCone.position.set(0, -0.42, 13.15);
+    root.add(noseCone);
+
+    const radome = addSph(root, 1.92, 1.78, 2.55, 0, -0.46, 14.35, matRadome, this.geo.sphere12);
     radome.name = 'radome';
 
-    // Dark Cockpit Windscreen Visor Band
-    addBox(root, 2.3, 0.72, 1.85, 0, 0.65, 10.2, this.mat.glass);
-    // Under-nose AN/AAQ-26 FLIR Sensor Ball
-    addSph(root, 0.75, 0.75, 0.75, -0.45, -1.75, 9.6, this.mat.metalDark);
-    addSph(root, 0.36, 0.36, 0.36, -0.45, -1.85, 9.95, this.mat.engineHot);
+    // Dual nose pitot tubes + refueling probe / sensor mast
+    for (const sx of [-1.22, 1.22]) {
+      const pitot = addCyl(root, 0.04, 0.85, sx, -0.58, 12.6, this.mat.metalCold);
+      pitot.rotation.x = Math.PI / 2;
+    }
 
-    // Upswept Aft Cargo Tail Boom
-    const tailBoom = addCyl(root, 1.55, 7.6, 0, 0.55, -10.8, this.mat.hullHeli, this.geo.cyl12);
-    tailBoom.rotation.x = Math.PI / 2 + 0.14;
-    const tailCap = addSph(root, 1.45, 1.35, 2.6, 0, 1.15, -14.8, this.mat.hullHeliDark, this.geo.sphere8);
+    // Wrap-around 6-pane C-130 Cockpit Flight Deck Windows + warm interior pilot glow
+    addBox(root, 2.25, 0.68, 1.2, 0, 0.68, 10.55, this.mat.interiorDark);
+    // Subtle warm cockpit crew silhouettes behind glass
+    for (const px of [-0.52, 0.52]) {
+      addSph(root, 0.42, 0.42, 0.42, px, 0.66, 10.75, this.mat.pilotWarm, this.geo.sphere8);
+    }
+    // 2 main front windshields (angled V-frame)
+    for (const side of [-1, 1]) {
+      const pane = addBox(root, 0.92, 0.62, 0.12, side * 0.52, 0.68, 11.42, matGlass);
+      pane.rotation.y = side * -0.34;
+      pane.rotation.x = -0.32;
+      // Upper eyebrow window
+      const brow = addBox(root, 0.72, 0.24, 0.10, side * 0.48, 1.12, 11.05, matGlass);
+      brow.rotation.y = side * -0.28;
+      brow.rotation.x = -0.78;
+      // Side flight-deck sliding windows
+      const sideWin = addBox(root, 0.12, 0.56, 1.25, side * 1.38, 0.64, 10.35, matGlass);
+      sideWin.rotation.y = side * 0.16;
+      // Center & side window mullions
+      addBox(root, 0.08, 0.70, 0.16, side * 1.02, 0.68, 11.20, matHullDark);
+    }
+    addBox(root, 0.09, 0.72, 0.16, 0, 0.70, 11.55, matHullDark);
+
+    // Side cabin porthole windows & crew entry door seam
+    for (const zWin of [7.6, 5.2, -5.8]) {
+      for (const side of [-1, 1]) {
+        const port = addCyl(root, 0.20, 0.12, side * 2.12, 0.25, zWin, matGlass, this.geo.cyl8);
+        port.rotation.z = Math.PI / 2;
+      }
+    }
+
+    // Upswept Aft Cargo Tail Boom & Rear Ramp Door
+    // With rotation.x = +PI/2, radiusTop is forward (+Z) and radiusBottom is aft (-Z)
+    const tailMid = new THREE.Mesh(new THREE.CylinderGeometry(2.02, 1.42, 5.4, 18), matHullSkin);
+    tailMid.rotation.x = Math.PI / 2 + 0.12;
+    tailMid.position.set(0, 0.42, -10.4);
+    root.add(tailMid);
+
+    const tailAft = new THREE.Mesh(new THREE.CylinderGeometry(1.42, 0.72, 4.8, 16), matHullSkin);
+    tailAft.rotation.x = Math.PI / 2 + 0.14;
+    tailAft.position.set(0, 1.08, -14.8);
+    root.add(tailAft);
+
+    const tailCap = addSph(root, 1.28, 1.12, 2.1, 0, 1.42, -17.1, matRadome, this.geo.sphere12);
     tailCap.name = 'tailCap';
 
-    // Landing Gear Sponsons along lower fuselage flanks
-    for (const sx of [-2.05, 2.05]) {
-      addBox(root, 0.75, 1.25, 6.2, sx, -1.15, 0.2, this.mat.hullHeliDark);
+    // Recessed aft cargo ramp seam & ventral stability strakes
+    const rampPlate = addBox(root, 2.15, 0.16, 4.6, 0, -0.92, -10.1, matHullDark);
+    rampPlate.rotation.x = 0.28;
+    for (const side of [-1, 1]) {
+      const strake = addBox(root, 0.14, 0.52, 3.8, side * 0.92, -0.35, -13.2, matHullDark);
+      strake.rotation.z = side * 0.35;
     }
 
-    // High Straight-Tapered Hercules Main Wings
-    addBox(root, 32.0, 0.55, 3.8, 0, 1.55, 1.2, this.mat.hullHeliWarm);
-    addBox(root, 22.0, 0.72, 4.4, 0, 1.50, 1.3, this.mat.hullHeli);
-    // Wingtip pods
-    for (const sx of [-16.1, 16.1]) {
-      const tipPod = addCyl(root, 0.28, 3.2, sx, 1.55, 1.2, this.mat.hullHeliDark);
-      tipPod.rotation.x = Math.PI / 2;
+    // Twin Main Landing Gear Sponsons (iconic C-130 lower fuselage blisters)
+    for (const side of [-1, 1]) {
+      const sx = side * 2.18;
+      // Main sponson body
+      addBox(root, 0.92, 1.38, 7.6, sx, -1.18, 0.1, matHullDark);
+      // Tapered aerodynamic front & rear sponson cones
+      const fCone = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.62, 2.4, 10), matHullDark);
+      fCone.rotation.x = Math.PI / 2;
+      fCone.position.set(sx, -1.18, 4.95);
+      root.add(fCone);
+      const rCone = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.22, 2.4, 10), matHullDark);
+      rCone.rotation.x = Math.PI / 2;
+      rCone.position.set(sx, -1.18, -4.75);
+      root.add(rCone);
+      // Front ram-air intake scoop on leading edge of sponson
+      addBox(root, 0.42, 0.46, 0.65, sx + side * 0.12, -0.92, 4.15, this.mat.interiorDark);
+      // Wheel-well door seam accent
+      addBox(root, 0.08, 1.1, 3.6, sx + side * 0.46, -1.25, 0.2, this.mat.metalDark);
+    }
+    // Warm APU thermal exhaust port on port (+X) sponson
+    addBox(root, 0.18, 0.34, 0.62, 2.66, -1.02, 2.3, this.mat.engineHot);
+
+    // Dorsal SATCOM radome hump, VHF/UHF blade antennas & tail flare dispensers
+    addSph(root, 1.35, 0.56, 2.6, 0, 2.22, 5.2, matRadome, this.geo.sphere12);
+    for (const az of [7.8, -4.2, -7.8]) {
+      const blade = addBox(root, 0.07, 0.85, 0.46, 0, 2.38, az, matDeice);
+      blade.rotation.x = -0.35;
+    }
+    // Aft AN/ALE-47 IR flare/chaff dispenser pods along lower rear fuselage
+    for (const side of [-1, 1]) {
+      addBox(root, 0.34, 0.38, 1.85, side * 1.48, -0.58, -9.2, this.mat.metalCold);
     }
 
-    // Tall Swept Vertical Stabilizer + Horizontal Tailplanes
-    const vStab = addBox(root, 0.52, 6.8, 4.2, 0, 4.4, -12.6, this.mat.hullHeli);
-    vStab.rotation.x = -0.22;
-    addBox(root, 12.6, 0.36, 2.4, 0, 1.5, -13.2, this.mat.hullHeliWarm);
+    // -------------------------------------------------------------------
+    // 2. TRUE TAPERED HERCULES HIGH WINGS (38.8m SPAN) + DROP TANKS
+    // -------------------------------------------------------------------
+    // With rotation.x = -PI/2, shape (x, y) maps to world (x, y_extrude, -y), so y_shape = -z_world
+    for (const side of [-1, 1]) {
+      // Root chord: z from +3.4 to -1.6 (5.0m); Tip chord: z from +1.9 to -0.5 (2.4m)
+      const wingPts = side > 0
+        ? [[1.8, -3.4], [19.4, -1.9], [19.4, 0.5], [1.8, 1.6]]
+        : [[-1.8, 1.6], [-19.4, 0.5], [-19.4, -1.9], [-1.8, -3.4]];
+      const wing = makeExtrudedPanel(wingPts, 0.48, matWingSkin, 0.09);
+      wing.rotation.x = -Math.PI / 2;
+      wing.position.set(0, 1.48, 0);
+      root.add(wing);
 
-    // 4x Allison T56 Turboprop Engine Nacelles + Hot Exhausts + Spinning 4-Blade Props
-    const props = [];
-    const engineXs = [-10.2, -5.4, 5.4, 10.2];
-    for (const ex of engineXs) {
-      const nac = addCyl(root, 0.72, 4.6, ex, 0.95, 2.5, this.mat.hullHeliDark, this.geo.cyl12);
-      nac.rotation.x = Math.PI / 2;
-      // Glowing thermal turbine exhaust pipes behind wing
-      const exh = addCyl(root, 0.42, 1.2, ex, 0.92, -0.2, this.mat.exhaustBlazing, this.geo.cyl8);
-      exh.rotation.x = Math.PI / 2;
+      // Dark thermal leading-edge de-icing boots
+      const boot = addBox(root, 17.2, 0.34, 0.34, side * 10.6, 1.72, 2.65, matDeice);
+      boot.rotation.y = side * 0.085;
 
-      const propGroup = new THREE.Group();
-      propGroup.position.set(ex, 0.95, 4.95);
-      root.add(propGroup);
-
-      // Spinner cone
-      const spin = new THREE.Mesh(this.geo.cone8, this.mat.metalCold);
-      spin.scale.set(0.65, 1.0, 0.65);
-      spin.rotation.x = Math.PI / 2;
-      spin.position.z = 0.35;
-      propGroup.add(spin);
-
-      // 4 propeller blades
-      for (let b = 0; b < 4; b++) {
-        const ang = (b * Math.PI) / 2;
-        const blade = new THREE.Mesh(this.geo.box, this.mat.rotorBlade);
-        blade.scale.set(0.24, 3.6, 0.08);
-        blade.rotation.z = ang;
-        propGroup.add(blade);
+      // 4x Underwing Fowler flap track canoe fairings per wing
+      for (const fx of [4.2, 7.6, 11.4, 14.8]) {
+        const fz = THREE.MathUtils.lerp(-1.45, -0.58, (fx - 1.8) / 17.6);
+        const canoe = addCyl(root, 0.16, 1.65, side * fx, 1.34, fz, matHullDark, this.geo.cyl8);
+        canoe.rotation.x = Math.PI / 2;
       }
 
-      // Translucent rotor blur disc
+      // Iconic C-130H Underwing External Drop Fuel Tank (mounted between inboard & outboard engines)
+      const tankX = side * 8.6;
+      addBox(root, 0.24, 0.95, 2.2, tankX, 0.92, 1.25, matHullDark); // pylon
+      const tankBody = addCyl(root, 0.56, 5.2, tankX, 0.18, 1.35, matWingSkin, this.geo.cyl12);
+      tankBody.rotation.x = Math.PI / 2;
+      const tankFront = addSph(root, 1.12, 1.12, 1.65, tankX, 0.18, 3.95, matWingSkin, this.geo.sphere12);
+      tankFront.name = 'tankNose';
+      addSph(root, 1.10, 1.10, 1.55, tankX, 0.18, -1.25, matHullDark, this.geo.sphere12);
+
+      // Wingtip ECM/Navigation fairing pod
+      const tipPod = addCyl(root, 0.28, 3.1, side * 19.45, 1.68, 0.72, matRadome, this.geo.cyl12);
+      tipPod.rotation.x = Math.PI / 2;
+      addSph(root, 0.56, 0.56, 0.85, side * 19.45, 1.68, 2.25, matRadome, this.geo.sphere8);
+    }
+
+    // -------------------------------------------------------------------
+    // 3. TALL SWEPT VERTICAL STABILIZER & TAPERED HORIZONTAL TAILPLANES
+    // -------------------------------------------------------------------
+    // With rotation.y = -PI/2, shape (x, y, z_ext) maps to world (-z_ext, y, +x)
+    const finPts = [
+      [-10.2, 1.75], // forward dorsal fillet start
+      [-12.2, 2.95], // fillet sweep
+      [-14.6, 8.95], // fin top leading edge
+      [-16.9, 8.95], // fin top trailing edge
+      [-16.2, 1.65]  // fin base trailing edge
+    ];
+    const vFin = makeExtrudedPanel(finPts, 0.36, matHullSkin, 0.11);
+    vFin.rotation.y = -Math.PI / 2;
+    vFin.position.set(0.18, 0, 0);
+    root.add(vFin);
+
+    // Rudder trailing-edge dark hinge line + top ECM cap pod
+    const rudderSeam = addBox(root, 0.44, 6.4, 0.12, 0, 5.4, -15.65, matDeice);
+    rudderSeam.rotation.x = -0.14;
+    const finCap = addCyl(root, 0.24, 2.55, 0, 9.05, -15.75, matRadome, this.geo.cyl12);
+    finCap.rotation.x = Math.PI / 2;
+
+    // Swept tapered left & right horizontal stabilizers (y_shape = -z_world)
+    for (const side of [-1, 1]) {
+      const hStabPts = side > 0
+        ? [[0.72, 12.6], [7.92, 14.2], [7.92, 15.9], [0.72, 16.1]]
+        : [[-0.72, 16.1], [-7.92, 15.9], [-7.92, 14.2], [-0.72, 12.6]];
+      const hStab = makeExtrudedPanel(hStabPts, 0.26, matWingSkin, 0.11);
+      hStab.rotation.x = -Math.PI / 2;
+      hStab.position.set(0, 1.75, 0);
+      root.add(hStab);
+    }
+
+    // -------------------------------------------------------------------
+    // 4. 4x ALLISON T56 TURBOPROP NACELLES + HOT EXHAUSTS + 4-BLADE PROPS
+    // -------------------------------------------------------------------
+    const props = [];
+    const engineSpecs = [
+      { x: -11.6, zOff: -0.25 },
+      { x: -5.8, zOff: 0.25 },
+      { x: 5.8, zOff: 0.25 },
+      { x: 11.6, zOff: -0.25 }
+    ];
+    for (const eng of engineSpecs) {
+      const ex = eng.x;
+      const ez = 2.65 + eng.zOff;
+      // Main turbine cowling barrel
+      const nac = addCyl(root, 0.76, 5.2, ex, 1.05, ez, matHullDark, this.geo.cyl16);
+      nac.rotation.x = Math.PI / 2;
+      // Tapered forward gearbox nose cowling
+      const noseCowling = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.76, 1.35, 14), matHullSkin);
+      noseCowling.rotation.x = Math.PI / 2;
+      noseCowling.position.set(ex, 1.05, ez + 3.22);
+      root.add(noseCowling);
+      // Signature lower chin oil-cooler intake scoop + dark radiator grille
+      addBox(root, 0.82, 0.56, 2.35, ex, 0.36, ez + 1.85, matHullDark);
+      addBox(root, 0.66, 0.38, 0.16, ex, 0.36, ez + 3.04, this.mat.interiorDark);
+      // Upper intake scoop lip
+      addBox(root, 0.62, 0.26, 1.4, ex, 1.66, ez + 2.35, matDeice);
+      // Rear fairing nacelle tail cone extending past wing trailing edge
+      const aftFair = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.36, 2.2, 12), matHullDark);
+      aftFair.rotation.x = Math.PI / 2;
+      aftFair.position.set(ex, 1.06, ez - 3.6);
+      root.add(aftFair);
+      // Blazing hot FLIR turbine exhaust jetpipe & thermal plume core!
+      const exhPipe = addCyl(root, 0.38, 1.35, ex, 1.02, ez - 4.45, this.mat.exhaustBlazing, this.geo.cyl12);
+      exhPipe.rotation.x = Math.PI / 2;
+      addSph(root, 0.85, 0.85, 1.45, ex, 1.02, ez - 4.95, this.mat.engineHot, this.geo.sphere8);
+
+      // Spinning 4-Blade Hamilton Standard 54H60 Propeller Assembly
+      const propGroup = new THREE.Group();
+      propGroup.position.set(ex, 1.05, ez + 4.02);
+      root.add(propGroup);
+
+      // Tapered aluminum spinner cone
+      const spin = new THREE.Mesh(this.geo.cone12, this.mat.sheetMetalAlt);
+      spin.scale.set(0.88, 1.25, 0.88);
+      spin.rotation.x = Math.PI / 2;
+      spin.position.z = 0.45;
+      propGroup.add(spin);
+
+      // 4 sculpted twisted propeller blades with bright high-vis tip stripes
+      for (let b = 0; b < 4; b++) {
+        const ang = (b * Math.PI) / 2;
+        const bladeHolder = new THREE.Group();
+        bladeHolder.rotation.z = ang;
+        const blade = new THREE.Mesh(this.geo.box, this.mat.rotorBlade);
+        blade.scale.set(0.28, 2.05, 0.06);
+        blade.position.y = 1.15;
+        blade.rotation.y = 0.26; // blade pitch twist
+        bladeHolder.add(blade);
+        const tip = new THREE.Mesh(this.geo.box, this.mat.sheetMetalAlt);
+        tip.scale.set(0.26, 0.24, 0.065);
+        tip.position.y = 2.08;
+        tip.rotation.y = 0.26;
+        bladeHolder.add(tip);
+        propGroup.add(bladeHolder);
+      }
+
+      // Translucent spinning propeller blur disc
       const disc = new THREE.Mesh(
-        new THREE.CircleGeometry(2.05, 20),
+        new THREE.CircleGeometry(2.25, 22),
         new THREE.MeshBasicMaterial({
           map: this.rotorBlurTex,
           transparent: true,
-          opacity: 0.48,
+          opacity: 0.44,
           side: THREE.DoubleSide,
           depthWrite: false
         })
@@ -1726,18 +2182,72 @@ export class ThermalAssetLib {
       props.push(propGroup);
     }
 
-    // Starboard (Right / -X in Three.js with +Z forward & +Y up) Weapon Suite
-    // Matches the ship's clockwise orbit looking down at the AO so the guns aim inward toward the target
-    const barrel105 = addCyl(root, 0.16, 2.8, -2.4, -0.55, -2.6, this.mat.engineHot);
-    barrel105.rotation.z = Math.PI / 2 + 0.25;
-    const barrel40 = addCyl(root, 0.11, 2.2, -2.25, -0.55, -0.6, this.mat.engineHot);
-    barrel40.rotation.z = Math.PI / 2 + 0.25;
-    const barrel25 = addCyl(root, 0.09, 1.6, -2.15, -0.55, 2.4, this.mat.engineHot);
-    barrel25.rotation.z = Math.PI / 2 + 0.25;
+    // -------------------------------------------------------------------
+    // 5. DUAL CHIN SENSOR TURRETS (AN/AAQ-26 FLIR + ALLTV LASER DESIGNATOR)
+    // -------------------------------------------------------------------
+    const flirTurret = new THREE.Group();
+    flirTurret.position.set(-0.62, -1.78, 10.65);
+    addCyl(flirTurret, 0.42, 0.48, 0, 0.22, 0, matDeice, this.geo.cyl12);
+    addSph(flirTurret, 0.96, 0.88, 0.96, 0, -0.18, 0, matDeice, this.geo.sphere12);
+    // Recessed dual optical apertures + warm FLIR germanium lens glint
+    addSph(flirTurret, 0.36, 0.36, 0.24, -0.18, -0.22, 0.38, matGunHot, this.geo.sphere8);
+    addSph(flirTurret, 0.24, 0.24, 0.22, 0.22, -0.22, 0.38, matGlass, this.geo.sphere8);
+    root.add(flirTurret);
 
-    // Wingtip & Tail IR Strobe Flares
+    // Secondary forward laser target designator pod
+    addCyl(root, 0.26, 0.65, 0.62, -1.72, 11.45, matDeice, this.geo.cyl10 || this.geo.cyl12);
+    addSph(root, 0.56, 0.56, 0.56, 0.62, -1.96, 11.55, matRadome, this.geo.sphere8);
+
+    // -------------------------------------------------------------------
+    // 6. STARBOARD (-X) AC-130H SPECTRE HEAVY WEAPON SUITE
+    //    (Matches clockwise orbit so all 3 cannons aim down into the AO!)
+    // -------------------------------------------------------------------
+    const gunElev = Math.PI / 2 + 0.26;
+
+    // A) 105mm M102 Howitzer (Aft Starboard) — armored blister, recoil cradle & heavy tube
+    addBox(root, 0.72, 1.05, 1.95, -2.02, -0.58, -3.4, matHullDark);
+    const howBreech = addCyl(root, 0.26, 1.35, -2.25, -0.56, -3.4, matGunSteel, this.geo.cyl12);
+    howBreech.rotation.z = gunElev;
+    const howRecoil = addCyl(root, 0.12, 1.55, -2.42, -0.32, -3.4, matDeice, this.geo.cyl8);
+    howRecoil.rotation.z = gunElev;
+    const barrel105 = addCyl(root, 0.16, 3.6, -2.92, -0.74, -3.4, matGunHot, this.geo.cyl12);
+    barrel105.rotation.z = gunElev;
+    const muzzle105 = addCyl(root, 0.20, 0.32, -4.65, -1.21, -3.4, this.mat.exhaustBlazing, this.geo.cyl12);
+    muzzle105.rotation.z = gunElev;
+
+    // B) 40mm L/60 Bofors Cannon (Mid-Aft Starboard) — shroud, tapered barrel & conical flash bell
+    addBox(root, 0.62, 0.85, 1.35, -2.02, -0.56, -0.8, matHullDark);
+    const bofJacket = addCyl(root, 0.18, 1.15, -2.30, -0.58, -0.8, matGunSteel, this.geo.cyl10 || this.geo.cyl12);
+    bofJacket.rotation.z = gunElev;
+    const barrel40 = addCyl(root, 0.10, 2.7, -2.75, -0.70, -0.8, matGunHot, this.geo.cyl10 || this.geo.cyl12);
+    barrel40.rotation.z = gunElev;
+    // Signature Bofors conical flash suppressor cone at muzzle
+    const bofCone = new THREE.Mesh(this.geo.cone8, this.mat.exhaustBlazing);
+    bofCone.scale.set(0.32, 0.42, 0.32);
+    bofCone.position.set(-4.06, -1.05, -0.8);
+    bofCone.rotation.z = gunElev - Math.PI;
+    root.add(bofCone);
+
+    // C) 25mm GAU-12/U Equalizer Gatling (Forward Starboard) — armored mount + 5-barrel cluster!
+    addBox(root, 0.62, 0.82, 1.45, -2.04, -0.56, 2.55, matHullDark);
+    const gatHub = new THREE.Group();
+    gatHub.position.set(-2.35, -0.60, 2.55);
+    gatHub.rotation.z = gunElev;
+    for (let gb = 0; gb < 5; gb++) {
+      const a = (gb / 5) * Math.PI * 2;
+      const bCyl = addCyl(gatHub, 0.038, 2.05, Math.cos(a) * 0.095, 0.65, Math.sin(a) * 0.095, matGunHot, this.geo.cyl8);
+      bCyl.name = 'gauBarrel';
+    }
+    // Barrel clamp rings
+    addCyl(gatHub, 0.15, 0.12, 0, 0.75, 0, matGunSteel, this.geo.cyl12);
+    addCyl(gatHub, 0.15, 0.12, 0, 1.45, 0, matGunSteel, this.geo.cyl12);
+    root.add(gatHub);
+
+    // -------------------------------------------------------------------
+    // 7. WINGTIP & TAIL IR STROBE FLARES
+    // -------------------------------------------------------------------
     const strobes = [];
-    for (const [sx, sy, sz] of [[-16.2, 1.6, 1.2], [16.2, 1.6, 1.2], [0, 7.9, -13.6]]) {
+    for (const [sx, sy, sz] of [[-19.6, 1.72, 0.72], [19.6, 1.72, 0.72], [0, 9.25, -16.95]]) {
       const sp = new THREE.Sprite(
         new THREE.SpriteMaterial({
           map: this.strobeTex,
@@ -1749,11 +2259,93 @@ export class ThermalAssetLib {
         })
       );
       sp.position.set(sx, sy, sz);
-      sp.scale.set(3.8, 3.8, 1);
+      sp.scale.set(4.0, 4.0, 1);
       root.add(sp);
       strobes.push(sp);
     }
 
-    return { root, props, strobes };
+    return { root, props, strobes, flirTurret };
+  }
+
+  /* =====================================================================
+     FIRST-PERSON FPV DRONE NOSE FRAME & DROP-MORTAR MUNITION ASSETS
+     ===================================================================== */
+  createFpvCockpitRig() {
+    const root = new THREE.Group();
+    const props = [];
+    const matFrame = this.mat.metalDark;
+    const matTip = this.mat.metalCold;
+    const matWarhead = this.mat.engineHot;
+
+    // Two forward carbon-fiber quad arms peeking into bottom-left & bottom-right corners of the wide FPV lens
+    for (const side of [-1, 1]) {
+      const arm = new THREE.Mesh(this.geo.box, matFrame);
+      arm.scale.set(0.06, 0.032, 0.62);
+      arm.position.set(side * 0.36, -0.27, -0.58);
+      arm.rotation.y = side * -0.42;
+      arm.rotation.x = 0.08;
+      root.add(arm);
+
+      const motor = new THREE.Mesh(this.geo.cyl8, matTip);
+      motor.scale.set(0.055, 0.07, 0.055);
+      motor.position.set(side * 0.50, -0.25, -0.78);
+      root.add(motor);
+
+      const propGroup = new THREE.Group();
+      propGroup.position.set(side * 0.50, -0.21, -0.78);
+      const disc = new THREE.Mesh(
+        new THREE.CircleGeometry(0.19, 14),
+        new THREE.MeshBasicMaterial({
+          map: this.rotorBlurTex,
+          transparent: true,
+          opacity: 0.42,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        })
+      );
+      disc.rotation.x = -Math.PI / 2;
+      propGroup.add(disc);
+      const blade = new THREE.Mesh(this.geo.box, this.mat.rotorBlade);
+      blade.scale.set(0.36, 0.008, 0.032);
+      propGroup.add(blade);
+      root.add(propGroup);
+      props.push(propGroup);
+    }
+
+    // Subtle nose standoffs & contact-wire fuze prong (hidden on Bomber Quad)
+    const fuzeGroup = new THREE.Group();
+    for (const side of [-1, 1]) {
+      const wire = new THREE.Mesh(this.geo.cyl8, matWarhead);
+      wire.scale.set(0.006, 0.24, 0.006);
+      wire.position.set(side * 0.05, -0.28, -0.72);
+      wire.rotation.x = Math.PI / 2 - 0.18;
+      wire.rotation.z = side * 0.22;
+      fuzeGroup.add(wire);
+    }
+    root.add(fuzeGroup);
+
+    root.visible = false;
+    return { root, props, fuzeGroup };
+  }
+
+  createMortarBombMesh() {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(this.geo.cyl8, this.mat.engineHot);
+    body.scale.set(0.22, 0.85, 0.22);
+    g.add(body);
+    const nose = new THREE.Mesh(this.geo.cone8, this.mat.exhaustBlazing);
+    nose.scale.set(0.22, 0.34, 0.22);
+    nose.rotation.x = Math.PI;
+    nose.position.y = -0.58;
+    g.add(nose);
+    const finA = new THREE.Mesh(this.geo.box, this.mat.metalCold);
+    finA.scale.set(0.46, 0.28, 0.04);
+    finA.position.y = 0.48;
+    g.add(finA);
+    const finB = new THREE.Mesh(this.geo.box, this.mat.metalCold);
+    finB.scale.set(0.04, 0.28, 0.46);
+    finB.position.y = 0.48;
+    g.add(finB);
+    return g;
   }
 }

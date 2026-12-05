@@ -347,6 +347,142 @@ export class TacticalAudio {
     osc.stop(t + 2.65);
   }
 
+  playFpvLaunch() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    // Crisp electric brushless spool-up chirp + launch whoosh
+    this._noiseBurst(0.28, 1800, 0.18, t);
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, t);
+    osc.frequency.exponentialRampToValueAtTime(640, t + 0.26);
+    g.gain.setValueAtTime(0.02, t);
+    g.gain.linearRampToValueAtTime(0.11, t + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.30);
+    const flt = this.ctx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.frequency.value = 950;
+    flt.Q.value = 1.4;
+    osc.connect(flt);
+    flt.connect(g);
+    g.connect(this.master);
+    osc.start(t);
+    osc.stop(t + 0.32);
+  }
+
+  playFpvBombDrop() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    // Servo release click + subtle downward falling mortar whistle
+    const click = this.ctx.createOscillator();
+    const cg = this.ctx.createGain();
+    click.type = 'square';
+    click.frequency.setValueAtTime(980, t);
+    click.frequency.exponentialRampToValueAtTime(340, t + 0.03);
+    cg.gain.setValueAtTime(0.12, t);
+    cg.gain.exponentialRampToValueAtTime(0.001, t + 0.035);
+    click.connect(cg);
+    cg.connect(this.master);
+    click.start(t);
+    click.stop(t + 0.04);
+
+    const wh = this.ctx.createOscillator();
+    const wg = this.ctx.createGain();
+    wh.type = 'sine';
+    wh.frequency.setValueAtTime(760, t + 0.04);
+    wh.frequency.exponentialRampToValueAtTime(310, t + 0.45);
+    wg.gain.setValueAtTime(0.045, t + 0.04);
+    wg.gain.exponentialRampToValueAtTime(0.001, t + 0.48);
+    wh.connect(wg);
+    wg.connect(this.master);
+    wh.start(t + 0.04);
+    wh.stop(t + 0.5);
+  }
+
+  playFpvStaticBurst() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    // Analog FPV video signal-loss static snow burst
+    this._noiseBurst(0.46, 4600, 0.24, t);
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(60, t);
+    g.gain.setValueAtTime(0.045, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(t);
+    osc.stop(t + 0.45);
+  }
+
+  startFpvMotor(isBomber = false) {
+    this.stopFpvMotor();
+    if (!this.ctx) return;
+    try {
+      const t = this.ctx.currentTime;
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const flt = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+
+      osc1.type = 'sawtooth';
+      osc2.type = 'triangle';
+      const baseFreq = isBomber ? 155 : 235;
+      osc1.frequency.setValueAtTime(baseFreq, t);
+      osc2.frequency.setValueAtTime(baseFreq * 1.495, t);
+
+      flt.type = 'bandpass';
+      flt.frequency.setValueAtTime(isBomber ? 420 : 680, t);
+      flt.Q.setValueAtTime(1.8, t);
+
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(this.muted ? 0.001 : 0.055, t + 0.18);
+
+      osc1.connect(flt);
+      osc2.connect(flt);
+      flt.connect(gain);
+      gain.connect(this.master);
+
+      osc1.start(t);
+      osc2.start(t);
+      this._fpvMotor = { osc1, osc2, flt, gain, isBomber };
+    } catch (_) {
+      this._fpvMotor = null;
+    }
+  }
+
+  updateFpvMotor(throttleNorm = 0.5, boosting = false) {
+    if (!this._fpvMotor || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const m = this._fpvMotor;
+    const base = m.isBomber ? 130 : 190;
+    const span = m.isBomber ? 155 : 290;
+    const boostAdd = boosting ? (m.isBomber ? 55 : 135) : 0;
+    const f1 = base + throttleNorm * span + boostAdd;
+    m.osc1.frequency.setTargetAtTime(f1, t, 0.06);
+    m.osc2.frequency.setTargetAtTime(f1 * 1.505, t, 0.06);
+    m.flt.frequency.setTargetAtTime(f1 * 2.5, t, 0.06);
+    const targetGain = this.muted ? 0.0001 : (0.042 + throttleNorm * 0.032 + (boosting ? 0.022 : 0));
+    m.gain.gain.setTargetAtTime(targetGain, t, 0.05);
+  }
+
+  stopFpvMotor() {
+    if (!this._fpvMotor) return;
+    const m = this._fpvMotor;
+    this._fpvMotor = null;
+    try {
+      const t = this.ctx ? this.ctx.currentTime : 0;
+      if (this.ctx && m.gain) {
+        m.gain.gain.cancelScheduledValues(t);
+        m.gain.gain.setTargetAtTime(0.0001, t, 0.02);
+      }
+      if (m.osc1) m.osc1.stop(t + 0.08);
+      if (m.osc2) m.osc2.stop(t + 0.08);
+    } catch (_) {}
+  }
+
   _noiseBurst(dur, cutoff, gainVal, startTime) {
     if (!this.ctx || !this.noiseBuf) return;
     const src = this.ctx.createBufferSource();

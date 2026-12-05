@@ -1,4 +1,4 @@
-import { AC130Simulator } from './simulator.js?v=0.5.5';
+import { AC130Simulator } from './simulator.js?v=0.5.9';
 
 function boot() {
   try {

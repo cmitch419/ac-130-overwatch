@@ -275,7 +275,7 @@ export class LeaderboardManager {
       bestStreak: Math.max(0, Math.round(Number(raw.bestStreak) || 0)),
       bestLaunchM: Math.max(0, Number((Number(raw.bestLaunchM) || 0).toFixed(1))),
       runType: raw.runType === 'ENDLESS' ? 'ENDLESS' : 'REGULATION',
-      mode: raw.mode === 'REALISTIC' ? 'REALISTIC' : 'ARCADE',
+      mode: raw.mode === 'REALISTIC' ? 'REALISTIC' : (raw.mode === 'FPV_DRONE' ? 'FPV_DRONE' : 'ARCADE'),
       ao: String(raw.ao || 'SYNTHETIC VALLEY').toUpperCase().slice(0, 36),
       version: String(raw.version || APP_VERSION).trim().slice(0, 16),
       victory: Boolean(raw.victory),
